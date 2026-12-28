@@ -1,0 +1,6 @@
+{
+  "name": "FIFA 14 Studio",
+  "description": "Editor moderno e seguro para modding do FIFA 14 (PC) com projetos isolados em SQLite, validação de integridade e protocolo anti-crash para Modo Carreira.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

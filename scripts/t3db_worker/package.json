@@ -1,0 +1,19 @@
+{
+  "name": "fifa14-t3db-worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Worker CLI em Node.js/TypeScript para ler e editar arquivos t3db do FIFA 14 via fifa-t3db.",
+  "scripts": {
+    "run": "node --loader ts-node/esm index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "fifa-t3db": "^0.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.8.3"
+  }
+}
