@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.imports import router as imports_router
 from backend.app.api.players import router as players_router
@@ -23,6 +27,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "http://localhost:5173",
+        "http://127.0.0.1:8000",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -49,3 +54,22 @@ def health() -> dict[str, str]:
 
 app.include_router(players_router)
 app.include_router(imports_router)
+
+# No modo empacotado (.exe), o próprio FastAPI serve o build estático do React em /
+_dist_env = os.environ.get("FIFA14_DIST_DIR")
+if _dist_env:
+    _dist_path = Path(_dist_env)
+    _assets_path = _dist_path / "assets"
+    if _assets_path.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_assets_path)), name="assets")
+    _index_html = _dist_path / "index.html"
+    if _index_html.is_file():
+        _dist_resolved = _dist_path.resolve()
+
+        @app.get("/{full_path:path}")
+        def serve_spa(full_path: str):
+            if full_path:
+                target = (_dist_resolved / full_path).resolve()
+                if target.is_relative_to(_dist_resolved) and target.is_file():
+                    return FileResponse(str(target))
+            return FileResponse(str(_index_html))

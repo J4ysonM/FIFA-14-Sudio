@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -22,7 +23,8 @@ from backend.app.services.validator import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-PROJECTS_DIR = PROJECT_ROOT / "projects"
+_DATA_DIR = os.environ.get("FIFA14_STUDIO_DATA_DIR")
+PROJECTS_DIR = (Path(_DATA_DIR) / "projects") if _DATA_DIR else (PROJECT_ROOT / "projects")
 SAFE_PROJECT_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 router = APIRouter(prefix="/api", tags=["projects", "players"])

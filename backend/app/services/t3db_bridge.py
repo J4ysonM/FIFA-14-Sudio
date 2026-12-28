@@ -8,6 +8,7 @@ ao worker em `scripts/t3db_worker`, garantindo uso da biblioteca `fifa-t3db`.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,7 +16,8 @@ from typing import Any
 
 # Raiz do repositório: backend/app/services/t3db_bridge.py -> parents[3]
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-WORKER_DIR = PROJECT_ROOT / "scripts" / "t3db_worker"
+_WORKER_ENV = os.environ.get("FIFA14_WORKER_DIR")
+WORKER_DIR = Path(_WORKER_ENV) if _WORKER_ENV else (PROJECT_ROOT / "scripts" / "t3db_worker")
 
 
 class T3DBError(RuntimeError):
@@ -31,6 +33,13 @@ def _run_worker(payload: dict[str, Any]) -> dict[str, Any]:
     if not WORKER_DIR.exists():
         raise T3DBError(f"Diretório do worker não encontrado: {WORKER_DIR}")
 
+    compiled_entry = WORKER_DIR / "index.js"
+    worker_cmd = (
+        ["node", "index.js"]
+        if compiled_entry.exists()
+        else ["node", "--loader", "ts-node/esm", "index.ts"]
+    )
+
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -43,7 +52,7 @@ def _run_worker(payload: dict[str, Any]) -> dict[str, Any]:
             tmp_path = Path(tmp.name)
 
         proc = subprocess.run(
-            ["node", "--loader", "ts-node/esm", "index.ts", str(tmp_path)],
+            [*worker_cmd, str(tmp_path)],
             cwd=str(WORKER_DIR),
             capture_output=True,
             text=True,
