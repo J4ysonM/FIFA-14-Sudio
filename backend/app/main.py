@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from backend.app.api.imports import router as imports_router
 from backend.app.api.players import router as players_router
 
 APP_VERSION = "0.1.0"
@@ -47,3 +48,4 @@ def health() -> dict[str, str]:
 
 
 app.include_router(players_router)
+app.include_router(imports_router)

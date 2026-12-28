@@ -1,0 +1,235 @@
+/**
+ * Cliente HTTP tipado para a API FastAPI do FIFA 14 Studio (`/api/*`).
+ */
+
+export interface ProjectSummary {
+  id: string;
+  nome: string;
+  caminho: string;
+  criado_em: string | null;
+  fifa_path: string | null;
+}
+
+export interface PlayerGridItem {
+  playerid: number;
+  nome_completo: string;
+  overallrating: number;
+  potential: number;
+  posicao: number;
+  nacionalidade: string;
+  time_principal: string | null;
+  times: string | null;
+  altura: number;
+  peso: number;
+  pe_preferido: number;
+  is_custom: boolean;
+  is_modified: boolean;
+}
+
+export interface PlayersPage {
+  total: number;
+  page: number;
+  page_size: number;
+  items: PlayerGridItem[];
+}
+
+export interface ValidationIssue {
+  codigo?: string;
+  campo?: string;
+  playerid?: number;
+  linha?: number;
+  mensagem: string;
+}
+
+export interface ValidationReport {
+  ok: boolean;
+  erros: ValidationIssue[];
+  avisos: ValidationIssue[];
+}
+
+export interface CsvPreviewResult {
+  total_linhas: number;
+  encoding: string;
+  delimitador: string;
+  preview: Array<Record<string, unknown>>;
+  erros: ValidationIssue[];
+  total_erros: number;
+}
+
+export interface CsvImportResult {
+  total_linhas: number;
+  criados: number;
+  ignorados: number;
+  erros: ValidationIssue[];
+}
+
+export interface GeneratedPlayer {
+  firstname: string;
+  lastname: string;
+  commonname: string;
+  nome_completo: string;
+  nationality: number;
+  nacionalidade_nome: string;
+  idade: number;
+  birthdate: number;
+  nivel: 'promessa' | 'rotacao' | 'estrela';
+  estilo: string | null;
+  preferredposition1: number;
+  overallrating: number;
+  potential: number;
+  preferredfoot: number;
+  height: number;
+  weight: number;
+  [key: string]: unknown;
+}
+
+export class ApiError extends Error {
+  status: number;
+  details: Array<{ campo: string; mensagem: string }>;
+
+  constructor(message: string, status: number, details: Array<{ campo: string; mensagem: string }> = []) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new ApiError('Não foi possível conectar ao servidor local (porta 8000).', 0);
+  }
+
+  const isJson = (res.headers.get('content-type') || '').includes('application/json');
+  const body = isJson ? await res.json() : await res.text();
+
+  if (!res.ok) {
+    if (body && typeof body === 'object' && Array.isArray((body as { detail?: unknown }).detail)) {
+      const details = (body as { detail: Array<{ campo: string; mensagem: string }> }).detail;
+      const summary = details.map((d) => `${d.campo}: ${d.mensagem}`).join(' · ');
+      throw new ApiError(summary || `Erro HTTP ${res.status}`, res.status, details);
+    }
+    const msg =
+      body && typeof body === 'object' && 'detail' in body
+        ? String((body as { detail: unknown }).detail)
+        : `Erro HTTP ${res.status}`;
+    throw new ApiError(msg, res.status);
+  }
+
+  return body as T;
+}
+
+export const api = {
+  health: () => request<{ status: string; versao: string }>('/api/health'),
+
+  listProjects: () => request<ProjectSummary[]>('/api/projects'),
+
+  createProject: (payload: { nome: string; fifa_path: string; meta_path: string }) =>
+    request<{ id: string; nome: string; total_jogadores: number }>('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listPlayers: (
+    projectId: string,
+    params: { page: number; pageSize: number; search?: string; position?: number | null },
+  ) => {
+    const qs = new URLSearchParams({
+      page: String(params.page),
+      page_size: String(params.pageSize),
+    });
+    if (params.search && params.search.trim()) qs.set('search', params.search.trim());
+    if (params.position !== null && params.position !== undefined) {
+      qs.set('position', String(params.position));
+    }
+    return request<PlayersPage>(`/api/projects/${encodeURIComponent(projectId)}/players?${qs.toString()}`);
+  },
+
+  getPlayer: (projectId: string, playerId: number) =>
+    request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`),
+
+  updatePlayer: (projectId: string, playerId: number, patch: Record<string, number>) =>
+    request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+
+  deletePlayer: (projectId: string, playerId: number) =>
+    request<{ deleted: boolean; playerid: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`,
+      { method: 'DELETE' },
+    ),
+
+  validateProject: (projectId: string) =>
+    request<ValidationReport>(`/api/projects/${encodeURIComponent(projectId)}/validate`, {
+      method: 'POST',
+    }),
+
+  previewCsv: (projectId: string, file: File, mapping: Record<string, string>) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mapping', JSON.stringify(mapping));
+    return request<CsvPreviewResult>(`/api/projects/${encodeURIComponent(projectId)}/import/preview`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  importCsv: (projectId: string, file: File, mapping: Record<string, string>) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mapping', JSON.stringify(mapping));
+    return request<CsvImportResult>(`/api/projects/${encodeURIComponent(projectId)}/import/csv`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  generatePlayer: (
+    projectId: string,
+    payload: {
+      nacionalidade: number | string;
+      posicao: number;
+      idade: number | null;
+      nivel: 'promessa' | 'rotacao' | 'estrela';
+      estilo_opcional?: string;
+    },
+  ) =>
+    request<GeneratedPlayer>(`/api/projects/${encodeURIComponent(projectId)}/generate/player`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  generateBatch: (
+    projectId: string,
+    payload: {
+      quantidade: number;
+      distribuicao: { promessa: number; rotacao: number; estrela: number };
+      nacionalidade?: number | string | null;
+      posicao?: number | null;
+    },
+  ) =>
+    request<{ quantidade: number; jogadores: GeneratedPlayer[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/generate/batch`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  commitGeneratedBatch: (projectId: string, jogadores: GeneratedPlayer[]) =>
+    request<{ total_recebidos: number; criados: number; ignorados: number; playerids: number[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/generate/batch/commit`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jogadores }),
+      },
+    ),
+};
