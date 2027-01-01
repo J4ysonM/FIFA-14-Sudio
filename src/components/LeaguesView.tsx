@@ -59,6 +59,11 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
   const [leagueClubs, setLeagueClubs] = useState<ClubSummary[]>([]);
   const [showClubLogos, setShowClubLogos] = useState(true);
   const [loadingClubs, setLoadingClubs] = useState(false);
+  const [failedImgUrls, setFailedImgUrls] = useState<Record<string, true>>({});
+
+  const markImgFailed = useCallback((url: string) => {
+    setFailedImgUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
 
   const [swapTargetId, setSwapTargetId] = useState<string>('');
   const [swapping, setSwapping] = useState(false);
@@ -549,10 +554,11 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
                           title={`Abrir ${c.teamname} (ID ${c.teamid})`}
                           className="flex flex-col items-center gap-1 rounded-[2px] border border-transparent p-1 text-center hover:border-[#0078d7] hover:bg-[#e5f1fb]"
                         >
-                          {c.has_logo && c.logo_url ? (
+                          {c.has_logo && c.logo_url && !failedImgUrls[c.logo_url] ? (
                             <img
                               src={c.logo_url}
                               alt={c.teamname}
+                              onError={() => markImgFailed(c.logo_url!)}
                               className="h-10 w-10 object-contain"
                             />
                           ) : (
@@ -705,10 +711,13 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
 
                 <div className="pt-2">
                   <div className="flex h-36 items-center justify-center border border-[#adb5bd] bg-[#e9ecef]">
-                    {selectedLeague.has_logo_main && selectedLeague.logo_main_url ? (
+                    {selectedLeague.has_logo_main &&
+                    selectedLeague.logo_main_url &&
+                    !failedImgUrls[selectedLeague.logo_main_url] ? (
                       <img
                         src={selectedLeague.logo_main_url}
                         alt={selectedLeague.leaguename}
+                        onError={() => markImgFailed(selectedLeague.logo_main_url!)}
                         className="max-h-32 max-w-full object-contain"
                       />
                     ) : (
@@ -738,10 +747,13 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
               <div className="mt-1 space-y-3">
                 <div>
                   <div className="flex h-52 items-center justify-center border border-[#adb5bd] bg-[#e9ecef]">
-                    {selectedLeague.has_logo_main && selectedLeague.logo_main_url ? (
+                    {selectedLeague.has_logo_main &&
+                    selectedLeague.logo_main_url &&
+                    !failedImgUrls[selectedLeague.logo_main_url] ? (
                       <img
                         src={selectedLeague.logo_main_url}
                         alt={`Logo ${selectedLeague.leaguename}`}
+                        onError={() => markImgFailed(selectedLeague.logo_main_url!)}
                         className="max-h-48 max-w-full object-contain"
                       />
                     ) : (
@@ -787,10 +799,13 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
 
                 <div>
                   <div className="flex h-20 items-center justify-center border border-[#adb5bd] bg-[#e9ecef] px-2">
-                    {selectedLeague.has_logo_banner && selectedLeague.logo_banner_url ? (
+                    {selectedLeague.has_logo_banner &&
+                    selectedLeague.logo_banner_url &&
+                    !failedImgUrls[selectedLeague.logo_banner_url] ? (
                       <img
                         src={selectedLeague.logo_banner_url}
                         alt={`Banner ${selectedLeague.leaguename}`}
+                        onError={() => markImgFailed(selectedLeague.logo_banner_url!)}
                         className="max-h-16 max-w-full object-contain"
                       />
                     ) : (

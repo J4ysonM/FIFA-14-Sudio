@@ -1,13 +1,15 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Folder, FolderOpen, Plus, Search, Trash2 } from 'lucide-react';
 import { api, ApiError, type DetectedFifaInstall, type ProjectSummary } from '../services/api';
 
 interface ProjectsViewProps {
   projects: ProjectSummary[];
   activeProjectId: string | null;
+  focusNewKey?: number;
   onSelectProject: (id: string) => void;
   onCreated: (id: string, total: number) => void;
   onDeleted: (id: string, nome: string) => void;
+  onRequestDelete?: (project: ProjectSummary) => void;
   onNotify: (kind: 'success' | 'error', message: string) => void;
   onQuickOpenFifa14?: () => void;
   onOpenSelectLanDb?: () => void;
@@ -15,12 +17,17 @@ interface ProjectsViewProps {
   openingFifa14?: boolean;
 }
 
+const DEFAULT_FIFA_PATH = 'C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db.db';
+const DEFAULT_META_PATH = 'C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db-meta.xml';
+
 export function ProjectsView({
   projects,
   activeProjectId,
+  focusNewKey = 0,
   onSelectProject,
   onCreated,
   onDeleted,
+  onRequestDelete,
   onNotify,
   onQuickOpenFifa14,
   onOpenSelectLanDb,
@@ -28,8 +35,8 @@ export function ProjectsView({
   openingFifa14 = false,
 }: ProjectsViewProps) {
   const [nome, setNome] = useState('');
-  const [fifaPath, setFifaPath] = useState('C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db.db');
-  const [metaPath, setMetaPath] = useState('C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db-meta.xml');
+  const [fifaPath, setFifaPath] = useState(DEFAULT_FIFA_PATH);
+  const [metaPath, setMetaPath] = useState(DEFAULT_META_PATH);
   const [creating, setCreating] = useState(false);
 
   const [detecting, setDetecting] = useState(false);
@@ -39,6 +46,50 @@ export function ProjectsView({
 
   const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const newFieldsetRef = useRef<HTMLFieldSetElement | null>(null);
+  const newNameInputRef = useRef<HTMLInputElement | null>(null);
+  const autoDetectedRef = useRef(false);
+
+  useEffect(() => {
+    if (focusNewKey > 0) {
+      newFieldsetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => {
+        newNameInputRef.current?.focus();
+      }, 60);
+    }
+  }, [focusNewKey]);
+
+  useEffect(() => {
+    if (fifaPath !== DEFAULT_FIFA_PATH) return;
+    const withSource = projects.find((p) => p.source_db_path);
+    if (withSource?.source_db_path) {
+      setFifaPath(withSource.source_db_path);
+      const sep = withSource.source_db_path.includes('\\') ? '\\' : '/';
+      const dir = withSource.source_db_path.slice(0, withSource.source_db_path.lastIndexOf(sep));
+      if (dir) {
+        setMetaPath(`${dir}${sep}fifa_ng_db-meta.xml`);
+      }
+      return;
+    }
+    if (autoDetectedRef.current) return;
+    autoDetectedRef.current = true;
+    api
+      .detectFifa14()
+      .then((res) => {
+        if (res.installs.length > 0) {
+          setDetectedList(res.installs);
+          const first = res.installs[0];
+          setFifaPath((curr) => (curr === DEFAULT_FIFA_PATH ? first.fifa_path : curr));
+          if (first.meta_path) {
+            setMetaPath((curr) => (curr === DEFAULT_META_PATH ? first.meta_path! : curr));
+          }
+        }
+      })
+      .catch(() => {
+        // detecção silenciosa
+      });
+  }, [projects, fifaPath]);
 
   const applyInstall = (inst: DetectedFifaInstall) => {
     setFifaPath(inst.fifa_path);
@@ -325,7 +376,7 @@ export function ProjectsView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setDeleteTarget(p)}
+                              onClick={() => (onRequestDelete ? onRequestDelete(p) : setDeleteTarget(p))}
                               title="Excluir este projeto isolado (o jogo original não é alterado)"
                               className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 py-0.5 text-[11px] text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2]"
                             >
@@ -343,7 +394,10 @@ export function ProjectsView({
           )}
         </fieldset>
 
-        <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+        <fieldset
+          ref={newFieldsetRef}
+          className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2"
+        >
           <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
             Criar novo projeto (cópia isolada)
           </legend>
@@ -352,6 +406,7 @@ export function ProjectsView({
               <label className="min-w-[220px] flex-1 text-[11px] text-[#333]">
                 Nome do projeto
                 <input
+                  ref={newNameInputRef}
                   type="text"
                   value={nome}
                   onChange={(e) => setNome(e.target.value)}

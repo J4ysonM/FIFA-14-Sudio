@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+import gc
 import json
 import os
 import re
+import shutil
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Generator
 
@@ -145,7 +149,7 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
                 logo_url = f"/api/projects/{project_id}/clubs/{tid}/logo?v={lr['updated_at']}"
         except sqlite3.OperationalError:
             pass
-        if not has_logo and has_club_crest(conn, tid, asset_id):
+        if not has_logo and has_club_crest(conn, tid, asset_id, project_id=project_id):
             has_logo = True
             logo_url = f"/api/projects/{project_id}/clubs/{tid}/logo?v=game"
         data["team"] = {
@@ -167,7 +171,12 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
     has_game_face = (
         False
         if has_custom_face
-        else has_player_miniface(conn, int(data["playerid"]), int(data.get("headassetid") or 0))
+        else has_player_miniface(
+            conn,
+            int(data["playerid"]),
+            int(data.get("headassetid") or 0),
+            project_id=project_id,
+        )
     )
     data["has_face"] = bool(has_custom_face or has_game_face)
     data["has_custom_face"] = has_custom_face
@@ -512,8 +521,9 @@ def list_projects() -> list[dict[str, Any]]:
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     result: list[dict[str, Any]] = []
     for db_file in sorted(PROJECTS_DIR.glob("*.sqlite")):
+        meta = None
         try:
-            with get_connection(db_file) as conn:
+            with closing(get_connection(db_file)) as conn:
                 meta = conn.execute(
                     "SELECT project_name, fifa_install_path, source_db_path, created_at FROM project_meta WHERE id = 1"
                 ).fetchone()
@@ -546,13 +556,73 @@ def _norm_path_key(p: Path) -> str:
     return os.path.normcase(str(p.resolve()))
 
 
+def _delete_project_files(db_path: Path, assets_dir: Path | None = None) -> None:
+    """Fecha WAL/referências SQLite pendentes e remove o projeto sem falhar por lock no Windows."""
+    gc.collect()
+    wal_path = Path(f"{db_path}-wal")
+    shm_path = Path(f"{db_path}-shm")
+    if (
+        db_path.exists()
+        and wal_path.exists()
+        and wal_path.stat().st_size > 0
+        and (not shm_path.exists() or shm_path.stat().st_size >= 32)
+    ):
+        try:
+            with closing(sqlite3.connect(db_path, timeout=5.0)) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except sqlite3.Error:
+            pass
+    gc.collect()
+
+    last_err: OSError | None = None
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(f"{db_path}{suffix}")
+        for attempt in range(8):
+            if not target.exists():
+                break
+            try:
+                target.unlink(missing_ok=True)
+                last_err = None
+                break
+            except OSError as exc:
+                last_err = exc
+                gc.collect()
+                if attempt < 7:
+                    time.sleep(0.05)
+        if last_err is not None and target.exists():
+            raise HTTPException(
+                status_code=409,
+                detail=[
+                    {
+                        "campo": "project_id",
+                        "mensagem": (
+                            f"Não foi possível apagar '{target.name}' porque o arquivo ainda está em uso "
+                            f"({last_err}). Feche outros programas usando a pasta e tente novamente."
+                        ),
+                    }
+                ],
+            )
+
+    if assets_dir is not None and assets_dir.is_dir():
+        for attempt in range(5):
+            try:
+                shutil.rmtree(assets_dir)
+                break
+            except OSError:
+                gc.collect()
+                if attempt < 4:
+                    time.sleep(0.05)
+                else:
+                    shutil.rmtree(assets_dir, ignore_errors=True)
+
+
 def _find_project_by_source_db(db_path: Path) -> tuple[str, str] | None:
     """Procura projeto existente cujo `source_db_path` corresponda ao `fifa_ng_db.db` informado."""
     target_key = _norm_path_key(db_path)
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     for sqlite_file in sorted(PROJECTS_DIR.glob("*.sqlite")):
         try:
-            with get_connection(sqlite_file) as conn:
+            with closing(get_connection(sqlite_file)) as conn:
                 row = conn.execute(
                     "SELECT project_name, source_db_path FROM project_meta WHERE id = 1"
                 ).fetchone()
@@ -598,7 +668,7 @@ def create_project(body: CreateProjectRequest) -> dict[str, Any]:
     )
 
     try:
-        with get_connection(project_db_path) as conn:
+        with closing(get_connection(project_db_path)) as conn:
             total_jogadores = _import_from_t3db(conn, db_path, meta_path)
             conn.execute(
                 """
@@ -612,7 +682,7 @@ def create_project(body: CreateProjectRequest) -> dict[str, Any]:
             )
             conn.commit()
     except T3DBError as exc:
-        project_db_path.unlink(missing_ok=True)
+        _delete_project_files(project_db_path)
         raise HTTPException(
             status_code=500,
             detail=[{"campo": "fifa_path", "mensagem": f"Erro ao ler fifa_ng_db.db: {exc}"}],
@@ -730,7 +800,7 @@ def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
     if existing is not None and not body.force_reimport:
         existing_id, existing_name = existing
         project_db_path = PROJECTS_DIR / f"{existing_id}.sqlite"
-        with get_connection(project_db_path) as conn:
+        with closing(get_connection(project_db_path)) as conn:
             total_jogadores = int(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0])
             if lan_path is not None:
                 conn.execute(
@@ -758,8 +828,7 @@ def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
     if existing is not None and body.force_reimport:
         project_id, project_name = existing
         project_db_path = PROJECTS_DIR / f"{project_id}.sqlite"
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{project_db_path}{suffix}").unlink(missing_ok=True)
+        _delete_project_files(project_db_path, PROJECTS_DIR / f"{project_id}_assets")
     else:
         default_name = (body.project_name or "").strip()
         if not default_name:
@@ -782,7 +851,7 @@ def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
     )
 
     try:
-        with get_connection(project_db_path) as conn:
+        with closing(get_connection(project_db_path)) as conn:
             total_jogadores = _import_from_t3db(conn, db_path, meta_path)
             conn.execute(
                 """
@@ -803,7 +872,7 @@ def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
             )
             conn.commit()
     except T3DBError as exc:
-        project_db_path.unlink(missing_ok=True)
+        _delete_project_files(project_db_path)
         raise HTTPException(
             status_code=500,
             detail=[{"campo": "fifa_path", "mensagem": f"Erro ao ler fifa_ng_db.db: {exc}"}],
@@ -824,16 +893,9 @@ def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
 @router.delete("/projects/{project_id}")
 def delete_project(project_id: str) -> dict[str, Any]:
     """Remove apenas o projeto SQLite isolado e seus assets (nunca altera o FIFA 14 original)."""
-    import shutil
-
     db_path = _resolve_project_db(project_id)
-    for suffix in ("", "-wal", "-shm"):
-        target = Path(f"{db_path}{suffix}")
-        if target.exists():
-            target.unlink(missing_ok=True)
     assets_dir = PROJECTS_DIR / f"{project_id}_assets"
-    if assets_dir.is_dir():
-        shutil.rmtree(assets_dir, ignore_errors=True)
+    _delete_project_files(db_path, assets_dir)
     return {"deleted": True, "id": project_id}
 
 

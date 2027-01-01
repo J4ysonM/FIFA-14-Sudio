@@ -554,8 +554,8 @@ def _league_meta_from_raw(
     logo_v = str(raw_obj.get("logo_updated_at") or "1")
     has_custom_main = bool(logo_main)
     has_custom_banner = bool(logo_banner)
-    has_game_main = False if has_custom_main else has_league_logo(conn, leagueid, "main")
-    has_game_banner = False if has_custom_banner else has_league_logo(conn, leagueid, "banner")
+    has_game_main = False if has_custom_main else has_league_logo(conn, leagueid, "main", project_id=project_id)
+    has_game_banner = False if has_custom_banner else has_league_logo(conn, leagueid, "banner", project_id=project_id)
     has_logo_main = bool(has_custom_main or has_game_main)
     has_logo_banner = bool(has_custom_banner or has_game_banner)
     return {
@@ -1078,7 +1078,7 @@ def list_clubs(
         tid = int(r["teamid"])
         asset_id = int(r["assetid"]) if r["assetid"] is not None else tid
         has_custom_logo = bool(r["logo_path"])
-        has_game_logo = False if has_custom_logo else has_club_crest(conn, tid, asset_id)
+        has_game_logo = False if has_custom_logo else has_club_crest(conn, tid, asset_id, project_id=project_id)
         has_logo = bool(has_custom_logo or has_game_logo)
         items.append(
             {
@@ -1172,7 +1172,7 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
     flag_file = raw_obj.get("flag_file")
     asset_id = int(r["assetid"]) if r["assetid"] is not None else int(r["teamid"])
     has_custom_logo = bool(r["logo_path"])
-    has_game_logo = False if has_custom_logo else has_club_crest(conn, teamid, asset_id)
+    has_game_logo = False if has_custom_logo else has_club_crest(conn, teamid, asset_id, project_id=project_id)
     has_logo = bool(has_custom_logo or has_game_logo)
     return {
         "teamid": int(r["teamid"]),

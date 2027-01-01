@@ -54,22 +54,59 @@ class BhHashEntry:
     size: int
 
 
+_KNOWN_ASSET_MAGICS = (
+    b"DDS ",
+    b"RX3l",
+    b"RX3b",
+    b"\x89PNG\r\n\x1a\n",
+    b"ChunkZip",
+    b"chunkzip",
+    b"ChunkRef",
+    b"chunkref",
+    b"CHNK",
+    b"BIGF",
+    b"BIG4",
+)
+
+
+def _looks_like_ea_compressed_or_asset(head: bytes) -> bool:
+    if len(head) < 4:
+        return False
+    if any(head.startswith(m) for m in _KNOWN_ASSET_MAGICS):
+        return True
+    if len(head) >= 6:
+        if head[1] == 0xFB and (head[0] & 0x1E) == 0x10:
+            return True
+        if head[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+            return True
+        for prefix_off in (4, 8):
+            if len(head) >= prefix_off + 2:
+                if head[prefix_off + 1] == 0xFB and (head[prefix_off] & 0x1E) == 0x10:
+                    return True
+                if head[prefix_off : prefix_off + 2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+                    return True
+    return False
+
+
 class GameAssetIndex:
     """Índice em memória dos assets visuais de uma instalação do FIFA 14."""
 
     def __init__(self, game_dir: Path) -> None:
         self.game_dir = game_dir
-        self.entries: dict[str, AssetLocation] = {}
+        self.cache_key = str(game_dir.resolve())
+        self.entries: dict[str, list[AssetLocation]] = {}
         self.by_basename: dict[str, list[str]] = {}
-        self.bh_entries: dict[int, BhHashEntry] = {}
+        self.bh_entries: dict[int, list[BhHashEntry]] = {}
         self._build()
 
     def _register(self, loc: AssetLocation) -> None:
         norm = loc.virtual_path
-        if norm not in self.entries:
-            self.entries[norm] = loc
-            base = norm.rsplit("/", 1)[-1]
-            self.by_basename.setdefault(base, []).append(norm)
+        bucket = self.entries.setdefault(norm, [])
+        if loc not in bucket:
+            if not bucket:
+                base = norm.rsplit("/", 1)[-1]
+                self.by_basename.setdefault(base, []).append(norm)
+            bucket.append(loc)
 
     def _build(self) -> None:
         # 1. Arquivos soltos (mods / patches já extraídos têm prioridade máxima)
@@ -105,19 +142,29 @@ class GameAssetIndex:
             except OSError:
                 continue
 
-        # 2. Arquivos .big (e .bh de fallback caso algum .big não tenha cabeçalho BIGF/BIG4)
+        # 2. Arquivos .big e .bh (patches/i68 Regenerator atualizam o .bh mesmo quando o .big mantém TOC BIGF)
         big_files: list[Path] = []
         try:
-            # Prioriza patches/DLCs e data3/data0..data7
-            candidates = sorted(self.game_dir.glob("*.big"))
+            candidates: list[Path] = []
+            for p in self.game_dir.iterdir():
+                if p.is_file() and p.suffix.lower() == ".big":
+                    candidates.append(p)
+            data_dir = self.game_dir / "data"
+            if data_dir.is_dir():
+                for p in data_dir.iterdir():
+                    if p.is_file() and p.suffix.lower() == ".big":
+                        candidates.append(p)
             if dlc_dir.is_dir():
-                candidates.extend(sorted(dlc_dir.rglob("*.big")))
-            # Ordena colocando data3 (UI) / patch / dlc primeiro e depois data0..data7
+                for p in dlc_dir.rglob("*"):
+                    if p.is_file() and p.suffix.lower() == ".big":
+                        candidates.append(p)
+
             def _sort_key(p: Path) -> tuple[int, str]:
+                s = str(p).lower()
                 n = p.name.lower()
-                if "patch" in str(p).lower():
+                if "patch" in s:
                     return (0, n)
-                if "dlc" in str(p).lower():
+                if "dlc" in s:
                     return (1, n)
                 if n == "data3.big":
                     return (2, n)
@@ -135,11 +182,11 @@ class GameAssetIndex:
             big_files = []
 
         for big_path in big_files:
-            parsed_big = self._index_big_archive(big_path)
-            if not parsed_big:
-                bh_path = big_path.with_suffix(".bh")
-                if bh_path.is_file():
-                    self._index_bh_archive(bh_path, big_path)
+            # Sempre indexa o .bh correspondente (quando existir), mesmo que o .big tenha cabeçalho BIGF/BIG4
+            bh_path = _find_matching_bh(big_path)
+            if bh_path is not None:
+                self._index_bh_archive(bh_path, big_path)
+            self._index_big_archive(big_path)
 
     def _index_big_archive(self, big_path: Path) -> bool:
         try:
@@ -152,7 +199,6 @@ class GameAssetIndex:
                 if magic not in (b"BIGF", b"BIG4"):
                     return False
 
-                # Padrão EA BIGF/BIG4: magic(4), archive_size_le(4), count_be(4), first_offset_be(4)
                 count_be, first_off_be = struct.unpack(">II", header[8:16])
                 count_le, first_off_le = struct.unpack("<II", header[8:16])
                 if 0 < count_be <= 500_000 and 16 <= first_off_be <= min(file_size, 64 * 1024 * 1024):
@@ -183,15 +229,13 @@ class GameAssetIndex:
                 break
             raw_name = toc_bytes[pos:nul].decode("latin1", errors="ignore")
             pos = nul + 1
-            if entry_off + entry_size > file_size:
+            if entry_off + entry_size > file_size or entry_size <= 0:
                 continue
             vpath = raw_name.strip().lstrip("/\\").lower().replace("\\", "/")
             if not vpath:
                 continue
-            if not vpath.startswith("data/"):
-                # Alguns arquivos dentro de .big já começam com data/, outros com ui/...
-                if vpath.startswith(("ui/", "sceneassets/")):
-                    vpath = f"data/{vpath}"
+            if not vpath.startswith("data/") and vpath.startswith(("ui/", "sceneassets/")):
+                vpath = f"data/{vpath}"
             self._register(
                 AssetLocation(
                     virtual_path=vpath,
@@ -209,15 +253,22 @@ class GameAssetIndex:
             big_size = big_path.stat().st_size
         except OSError:
             return
-        if len(data) < 20:
+        if len(data) < 16 or big_size <= 0:
             return
 
-        # Tenta detectar cabeçalho BIG4/BINF de 16 bytes + registros de 12 bytes
+        start = 16
+        count = 0
+        endian = "<"
         if data[:4] in (b"BIG4", b"BIGF", b"BINF"):
             count_le = struct.unpack_from("<I", data, 8)[0]
             count_be = struct.unpack_from(">I", data, 8)[0]
-            start = 16
-            if 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
+            exact_le = 0 < count_le <= 400_000 and start + count_le * 12 == len(data)
+            exact_be = 0 < count_be <= 400_000 and start + count_be * 12 == len(data)
+            if exact_le:
+                count, endian = count_le, "<"
+            elif exact_be:
+                count, endian = count_be, ">"
+            elif 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
                 count, endian = count_le, "<"
             elif 0 < count_be <= 400_000 and start + count_be * 12 <= len(data):
                 count, endian = count_be, ">"
@@ -225,75 +276,232 @@ class GameAssetIndex:
                 return
         else:
             count_le = struct.unpack_from("<I", data, 0)[0]
+            count_be = struct.unpack_from(">I", data, 0)[0]
             start = 4
-            if 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
+            if 0 < count_le <= 400_000 and start + count_le * 12 == len(data):
+                count, endian = count_le, "<"
+            elif 0 < count_be <= 400_000 and start + count_be * 12 == len(data):
+                count, endian = count_be, ">"
+            elif 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
                 count, endian = count_le, "<"
             else:
                 return
 
+        layout = _detect_bh_layout(data, start, count, endian, big_path, big_size)
+        if layout is None:
+            return
+        use_endian, off_is_v1, shift_bits = layout
+
         for i in range(count):
             off = start + i * 12
-            h, v1, v2 = struct.unpack_from(f"{endian}III", data, off)
-            # Detecta se v1 é (offset >> 4) e v2 é size (ou vice-versa)
-            if (v1 << 4) + v2 <= big_size and v2 > 0:
-                real_off, real_size = (v1 << 4), v2
-            elif v1 + v2 <= big_size and v2 > 0:
-                real_off, real_size = v1, v2
-            elif (v2 << 4) + v1 <= big_size and v1 > 0:
-                real_off, real_size = (v2 << 4), v1
-            else:
-                continue
-            self.bh_entries.setdefault(h, BhHashEntry(big_path=big_path, offset=real_off, size=real_size))
+            h, v1, v2 = struct.unpack_from(f"{use_endian}III", data, off)
+            raw_off, raw_size = (v1, v2) if off_is_v1 else (v2, v1)
+            real_off = raw_off << shift_bits
+            if raw_size <= 0 or real_off + raw_size > big_size:
+                # Fallback pontual caso uma entrada isolada não esteja deslocada
+                if shift_bits and raw_off + raw_size <= big_size:
+                    real_off = raw_off
+                else:
+                    continue
+            self.bh_entries.setdefault(h, []).append(
+                BhHashEntry(big_path=big_path, offset=real_off, size=raw_size)
+            )
 
-    def lookup(self, *candidate_paths: str) -> AssetLocation | None:
+    def lookup_all(self, *candidate_paths: str) -> list[AssetLocation]:
+        """Retorna todas as localizações possíveis (soltas, .bh e .big TOC) em ordem de prioridade."""
+        results: list[AssetLocation] = []
+        seen: set[AssetLocation] = set()
+
+        def _add(loc: AssetLocation) -> None:
+            if loc not in seen:
+                seen.add(loc)
+                results.append(loc)
+
+        # 1. Arquivos soltos têm prioridade máxima sobre qualquer .big/.bh
         for p in candidate_paths:
             norm = p.strip().lstrip("/\\").lower().replace("\\", "/")
-            if norm in self.entries:
-                return self.entries[norm]
+            for loc in self.entries.get(norm, ()):
+                if loc.loose_path is not None:
+                    _add(loc)
+
+        # 2. Entradas .bh (FIFA 14 / Regenerator / Creation Master 14 usam .bh em runtime)
         if self.bh_entries:
             for p in candidate_paths:
                 norm = p.strip().lstrip("/\\").lower().replace("\\", "/")
-                for h in (_ea_hash(norm, 0), _ea_hash(norm, 5381)):
-                    bh = self.bh_entries.get(h)
-                    if bh is not None:
-                        return AssetLocation(
-                            virtual_path=norm,
-                            big_path=bh.big_path,
-                            offset=bh.offset,
-                            size=bh.size,
+                for h in _candidate_ea_hashes(norm):
+                    for bh in self.bh_entries.get(h, ()):
+                        _add(
+                            AssetLocation(
+                                virtual_path=norm,
+                                big_path=bh.big_path,
+                                offset=bh.offset,
+                                size=bh.size,
+                            )
                         )
-        return None
 
-    def lookup_basename(self, basename: str, must_contain: tuple[str, ...] = ()) -> AssetLocation | None:
+        # 3. TOC interno dos arquivos .big
+        for p in candidate_paths:
+            norm = p.strip().lstrip("/\\").lower().replace("\\", "/")
+            for loc in self.entries.get(norm, ()):
+                if loc.loose_path is None:
+                    _add(loc)
+
+        return results
+
+    def lookup(self, *candidate_paths: str) -> AssetLocation | None:
+        all_locs = self.lookup_all(*candidate_paths)
+        return all_locs[0] if all_locs else None
+
+    def lookup_basename_all(self, basename: str, must_contain: tuple[str, ...] = ()) -> list[AssetLocation]:
         key = basename.lower()
         paths = self.by_basename.get(key)
         if not paths:
-            return None
-        if not must_contain:
-            return self.entries[paths[0]]
+            return []
+        matched: list[AssetLocation] = []
         for p in paths:
-            if any(part in p for part in must_contain):
-                return self.entries[p]
-        return None
+            if not must_contain or any(part in p for part in must_contain):
+                matched.extend(self.entries.get(p, ()))
+        return matched
 
-    def lookup_prefix(self, prefix: str, suffix: str = ".rx3") -> AssetLocation | None:
+    def lookup_basename(self, basename: str, must_contain: tuple[str, ...] = ()) -> AssetLocation | None:
+        all_locs = self.lookup_basename_all(basename, must_contain)
+        return all_locs[0] if all_locs else None
+
+    def lookup_prefix_all(self, prefix: str, suffix: str = ".rx3") -> list[AssetLocation]:
         norm_prefix = prefix.lower().replace("\\", "/")
         matches = [k for k in self.entries if k.startswith(norm_prefix) and k.endswith(suffix)]
-        if not matches:
-            return None
         matches.sort()
-        return self.entries[matches[0]]
+        locs: list[AssetLocation] = []
+        for k in matches:
+            locs.extend(self.entries[k])
+        return locs
+
+    def lookup_prefix(self, prefix: str, suffix: str = ".rx3") -> AssetLocation | None:
+        locs = self.lookup_prefix_all(prefix, suffix)
+        return locs[0] if locs else None
+
+
+def _find_matching_bh(big_path: Path) -> Path | None:
+    direct = big_path.with_suffix(".bh")
+    if direct.is_file():
+        return direct
+    target_stem = big_path.stem.lower()
+    try:
+        for p in big_path.parent.iterdir():
+            if p.is_file() and p.suffix.lower() == ".bh" and p.stem.lower() == target_stem:
+                return p
+    except OSError:
+        pass
+    return None
+
+
+def _detect_bh_layout(
+    data: bytes,
+    start: int,
+    count: int,
+    endian: str,
+    big_path: Path,
+    big_size: int,
+) -> tuple[str, bool, int] | None:
+    """Detecta automaticamente ordem dos campos (offset vs size), shift << 4 e endianness do .bh."""
+    if count <= 0:
+        return None
+    sample_n = min(count, 400)
+    step = max(1, count // sample_n)
+    endians = (endian, ">" if endian == "<" else "<")
+
+    best_score: tuple[int, int, int] = (-1, -1, -1)
+    best_cfg: tuple[str, bool, int] | None = None
+
+    try:
+        f = big_path.open("rb")
+    except OSError:
+        f = None
+
+    try:
+        for cand_endian in endians:
+            rows = [
+                struct.unpack_from(f"{cand_endian}III", data, start + i * 12)
+                for i in range(0, count, step)
+            ]
+            for off_is_v1 in (True, False):
+                for shift_bits in (0, 4):
+                    valid_count = 0
+                    plausible_sizes = 0
+                    max_off = 0
+                    magic_hits = 0
+                    magic_checks = 0
+
+                    for _h, v1, v2 in rows:
+                        raw_off, raw_size = (v1, v2) if off_is_v1 else (v2, v1)
+                        real_off = raw_off << shift_bits
+                        if raw_size <= 0 or real_off + raw_size > big_size:
+                            continue
+                        valid_count += 1
+                        if 8 <= raw_size <= 32 * 1024 * 1024:
+                            plausible_sizes += 1
+                        if real_off > max_off:
+                            max_off = real_off
+                        if f is not None and magic_checks < 16 and raw_size >= 16:
+                            magic_checks += 1
+                            try:
+                                f.seek(real_off)
+                                head = f.read(16)
+                                if _looks_like_ea_compressed_or_asset(head):
+                                    magic_hits += 1
+                            except OSError:
+                                pass
+
+                    if valid_count == 0:
+                        continue
+
+                    # Penaliza fortemente layout com shift=0 se max_off é minúsculo frente a big_size e shift=4 alcança mais
+                    reach_bonus = 1 if (shift_bits == 4 and max_off > big_size // 8) else 0
+                    prefer_raw = 1 if shift_bits == 0 else 0
+                    score = (
+                        magic_hits * 1000 + valid_count * 10 + plausible_sizes,
+                        valid_count,
+                        prefer_raw if magic_hits > 0 else reach_bonus,
+                    )
+                    if cand_endian == endian:
+                        score = (score[0] + 5, score[1], score[2])
+
+                    if score > best_score:
+                        best_score = score
+                        best_cfg = (cand_endian, off_is_v1, shift_bits)
+    finally:
+        if f is not None:
+            f.close()
+
+    return best_cfg
 
 
 _INDEX_LOCK = threading.Lock()
 _INDEX_CACHE: dict[str, GameAssetIndex] = {}
+_MISS_CACHE: set[tuple[str, str]] = set()
 
 
-def _ea_hash(path: str, seed: int = 0) -> int:
+def _ea_hash(path: str, seed: int = 0, use_xor: bool = False) -> int:
     h = seed & 0xFFFFFFFF
-    for ch in path:
-        h = ((h * 33) + ord(ch)) & 0xFFFFFFFF
+    if use_xor:
+        for ch in path:
+            h = ((h * 33) ^ ord(ch)) & 0xFFFFFFFF
+    else:
+        for ch in path:
+            h = ((h * 33) + ord(ch)) & 0xFFFFFFFF
     return h
+
+
+def _candidate_ea_hashes(norm_path: str) -> tuple[int, ...]:
+    variants = [norm_path]
+    if norm_path.startswith("data/"):
+        variants.append(norm_path[5:])
+    hashes: list[int] = []
+    for vp in variants:
+        for seed in (5381, 0):
+            hashes.append(_ea_hash(vp, seed, False))
+            hashes.append(_ea_hash(vp, seed, True))
+    return tuple(dict.fromkeys(hashes))
 
 
 def find_game_dir(conn: sqlite3.Connection) -> Path | None:
@@ -323,7 +531,7 @@ def find_game_dir(conn: sqlite3.Connection) -> Path | None:
     for cand in roots:
         if not cand.is_dir():
             continue
-        if (cand / "data0.big").is_file() or (cand / "data3.big").is_file() or (cand / "data0.bh").is_file():
+        if (cand / "data0.big").is_file() or (cand / "data3.big").is_file() or (cand / "data0.bh").is_file() or (cand / "data3.bh").is_file():
             return cand
         if (cand / "data" / "ui").is_dir() or (cand / "data" / "sceneassets").is_dir():
             return cand
@@ -346,6 +554,7 @@ def get_game_index(conn: sqlite3.Connection) -> GameAssetIndex | None:
 def invalidate_game_index_cache() -> None:
     with _INDEX_LOCK:
         _INDEX_CACHE.clear()
+        _MISS_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -358,13 +567,12 @@ def decompress_refpack(data: bytes) -> bytes:
     if len(data) < 6:
         return data
     b0, b1 = data[0], data[1]
-    if b1 != 0xFB or (b0 & 0x3E) != 0x10:
+    if b1 != 0xFB or (b0 & 0x1E) != 0x10:
         return data
 
     pos = 2
     size_bytes = 4 if (b0 & 0x80) else 3
     if b0 & 0x01:
-        # Pula tamanho comprimido opcional
         pos += size_bytes
     if pos + size_bytes > len(data):
         return data
@@ -427,40 +635,74 @@ def decompress_refpack(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _decompress_zlib_chunks(data: bytes) -> bytes | None:
+    out = bytearray()
+    pos = 0
+    n = len(data)
+    while pos < n - 2:
+        if data[pos : pos + 2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+            try:
+                d = zlib.decompressobj()
+                chunk = d.decompress(data[pos:])
+                if chunk:
+                    out.extend(chunk)
+                    consumed = len(data[pos:]) - len(d.unused_data)
+                    pos += max(2, consumed)
+                    continue
+            except zlib.error:
+                pass
+        nxt_9c = data.find(b"\x78\x9c", pos + 1)
+        nxt_da = data.find(b"\x78\xda", pos + 1)
+        cands = [x for x in (nxt_9c, nxt_da) if x >= 0]
+        if not cands:
+            break
+        pos = min(cands)
+    return bytes(out) if out else None
+
+
 def maybe_decompress(data: bytes) -> bytes:
     if len(data) < 6:
         return data
-    if data[1] == 0xFB and (data[0] & 0x3E) == 0x10:
-        return decompress_refpack(data)
+    if any(data.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
+        return data
+
+    if data[1] == 0xFB and (data[0] & 0x1E) == 0x10:
+        dec = decompress_refpack(data)
+        if dec != data:
+            return dec
+
     if data[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
         try:
             return zlib.decompress(data)
         except zlib.error:
-            return data
-    if data[:8] in (b"ChunkZip", b"chunkzip") or data[:4] == b"CHNK":
-        # Tenta localizar blocos zlib dentro do wrapper ChunkZip
-        idx = data.find(b"\x78\x9c")
-        if idx < 0:
-            idx = data.find(b"\x78\xda")
-        if idx >= 0:
-            out = bytearray()
-            pos = idx
-            while pos < len(data) - 2:
-                if data[pos : pos + 2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
-                    try:
-                        d = zlib.decompressobj()
-                        out.extend(d.decompress(data[pos:]))
-                        consumed = len(data[pos:]) - len(d.unused_data)
-                        pos += max(2, consumed)
-                        continue
-                    except zlib.error:
-                        break
-                nxt = data.find(b"\x78\x9c", pos + 1)
-                if nxt < 0:
-                    break
-                pos = nxt
-            if out:
-                return bytes(out)
+            pass
+
+    hdr8 = data[:8].lower()
+    if hdr8.startswith((b"chunkzip", b"chunkref")) or data[:4] == b"CHNK":
+        z_out = _decompress_zlib_chunks(data)
+        if z_out:
+            return z_out
+        # Tenta RefPack dentro de wrappers ChunkZip/ChunkRef
+        for idx in range(8, min(len(data) - 6, 512)):
+            if data[idx + 1] == 0xFB and (data[idx] & 0x1E) == 0x10:
+                dec = decompress_refpack(data[idx:])
+                if len(dec) > 16 and any(dec.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
+                    return dec
+
+    # Cabeçalho EA de tamanho (4 ou 8 bytes) antes de RefPack ou zlib
+    for prefix_off in (4, 8):
+        if len(data) <= prefix_off + 6:
+            break
+        sub = data[prefix_off:]
+        if sub[1] == 0xFB and (sub[0] & 0x1E) == 0x10:
+            dec = decompress_refpack(sub)
+            if len(dec) >= 16 and (dec != sub):
+                return dec
+        if sub[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+            try:
+                return zlib.decompress(sub)
+            except zlib.error:
+                pass
     return data
 
 
@@ -480,7 +722,7 @@ def _read_location_bytes(loc: AssetLocation) -> bytes | None:
 
 
 # ---------------------------------------------------------------------------
-# Decodificador DXT1 / DXT3 / DXT5 / BGRA8888 -> PNG puro-Python
+# Decodificador DXT1 / DXT3 / DXT5 / BGRA8888 / 16-bit -> PNG puro-Python
 # ---------------------------------------------------------------------------
 
 
@@ -590,14 +832,15 @@ def _decode_dxt_blocks(raw: bytes, width: int, height: int, mode: str) -> bytes:
 def _decode_raw_pixels(raw: bytes, width: int, height: int, fmt: str) -> bytes:
     total = width * height
     out = bytearray(total * 4)
-    if fmt == "BGRA8888":
+    if fmt in ("BGRA8888", "BGRX8888"):
         need = total * 4
         buf = raw[:need].ljust(need, b"\x00")
+        opaque = fmt == "BGRX8888"
         for i in range(0, need, 4):
             out[i] = buf[i + 2]
             out[i + 1] = buf[i + 1]
             out[i + 2] = buf[i]
-            out[i + 3] = buf[i + 3]
+            out[i + 3] = 255 if opaque else buf[i + 3]
     elif fmt == "RGBA8888":
         need = total * 4
         return raw[:need].ljust(need, b"\xff")
@@ -621,6 +864,128 @@ def _decode_raw_pixels(raw: bytes, width: int, height: int, fmt: str) -> bytes:
             out[j + 2] = buf[i + 2]
             out[j + 3] = 255
             j += 4
+    elif fmt == "R5G6B5":
+        need = total * 2
+        buf = raw[:need].ljust(need, b"\x00")
+        j = 0
+        r5, g6 = _R5, _G6
+        for i in range(0, need, 2):
+            v = buf[i] | (buf[i + 1] << 8)
+            out[j] = r5[(v >> 11) & 0x1F]
+            out[j + 1] = g6[(v >> 5) & 0x3F]
+            out[j + 2] = r5[v & 0x1F]
+            out[j + 3] = 255
+            j += 4
+    elif fmt == "A4R4G4B4":
+        need = total * 2
+        buf = raw[:need].ljust(need, b"\x00")
+        j = 0
+        for i in range(0, need, 2):
+            v = buf[i] | (buf[i + 1] << 8)
+            out[j] = ((v >> 8) & 0xF) * 17
+            out[j + 1] = ((v >> 4) & 0xF) * 17
+            out[j + 2] = (v & 0xF) * 17
+            out[j + 3] = ((v >> 12) & 0xF) * 17
+            j += 4
+    elif fmt == "A1R5G5B5":
+        need = total * 2
+        buf = raw[:need].ljust(need, b"\x00")
+        j = 0
+        r5 = _R5
+        for i in range(0, need, 2):
+            v = buf[i] | (buf[i + 1] << 8)
+            out[j] = r5[(v >> 10) & 0x1F]
+            out[j + 1] = r5[(v >> 5) & 0x1F]
+            out[j + 2] = r5[v & 0x1F]
+            out[j + 3] = 255 if (v & 0x8000) else 0
+            j += 4
+    elif fmt == "L8":
+        buf = raw[:total].ljust(total, b"\x00")
+        j = 0
+        for b in buf:
+            out[j] = b
+            out[j + 1] = b
+            out[j + 2] = b
+            out[j + 3] = 255
+            j += 4
+    elif fmt == "A8":
+        buf = raw[:total].ljust(total, b"\x00")
+        j = 0
+        for b in buf:
+            out[j] = 255
+            out[j + 1] = 255
+            out[j + 2] = 255
+            out[j + 3] = b
+            j += 4
+    elif fmt == "A8L8":
+        need = total * 2
+        buf = raw[:need].ljust(need, b"\x00")
+        j = 0
+        for i in range(0, need, 2):
+            lum, alp = buf[i], buf[i + 1]
+            out[j] = lum
+            out[j + 1] = lum
+            out[j + 2] = lum
+            out[j + 3] = alp
+            j += 4
+    return bytes(out)
+
+
+def _decode_bitmask_pixels(
+    raw: bytes,
+    width: int,
+    height: int,
+    bpp: int,
+    r_mask: int,
+    g_mask: int,
+    b_mask: int,
+    a_mask: int,
+    luminance_only: bool = False,
+) -> bytes:
+    total = width * height
+    byte_step = bpp // 8
+    need = total * byte_step
+    buf = raw[:need].ljust(need, b"\x00")
+    out = bytearray(total * 4)
+
+    def _chan(mask: int) -> tuple[int, int, int]:
+        if mask == 0:
+            return (0, 0, 0)
+        shift = (mask & -mask).bit_length() - 1
+        bits = (mask >> shift).bit_count()
+        maxv = (1 << bits) - 1
+        return (mask, shift, maxv)
+
+    rm, rs, rmax = _chan(r_mask)
+    gm, gs, gmax = _chan(g_mask)
+    bm, bs, bmax = _chan(b_mask)
+    am, as_, amax = _chan(a_mask)
+
+    j = 0
+    for i in range(0, need, byte_step):
+        if byte_step == 4:
+            val = int.from_bytes(buf[i : i + 4], "little")
+        elif byte_step == 3:
+            val = buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16)
+        elif byte_step == 2:
+            val = buf[i] | (buf[i + 1] << 8)
+        else:
+            val = buf[i]
+
+        r = (((val & rm) >> rs) * 255 // rmax) if rmax else 0
+        if luminance_only and gmax == 0 and bmax == 0:
+            g = r
+            b = r
+        else:
+            g = (((val & gm) >> gs) * 255 // gmax) if gmax else 0
+            b = (((val & bm) >> bs) * 255 // bmax) if bmax else 0
+        a = (((val & am) >> as_) * 255 // amax) if amax else 255
+
+        out[j] = r
+        out[j + 1] = g
+        out[j + 2] = b
+        out[j + 3] = a
+        j += 4
     return bytes(out)
 
 
@@ -674,14 +1039,60 @@ def decode_dds_to_rgba(data: bytes) -> tuple[int, int, bytes] | None:
                 mode = "DXT3"
             elif dxgi in (76, 77, 78):
                 mode = "DXT5"
-            elif dxgi in (27, 28, 29):
+            elif dxgi in (27, 28, 29, 30, 31, 32):
                 mode = "RGBA8888"
             elif dxgi in (87, 90, 91):
                 mode = "BGRA8888"
-    elif rgb_bits == 32:
-        mode = "RGBA8888" if (r_mask == 0x000000FF and b_mask == 0x00FF0000) else "BGRA8888"
-    elif rgb_bits == 24:
-        mode = "RGB888" if r_mask == 0x0000FF else "BGR888"
+            elif dxgi in (88, 93):
+                mode = "BGRX8888"
+            elif dxgi == 61:
+                mode = "L8"
+            elif dxgi == 65:
+                mode = "A8"
+        else:
+            d3dfmt = struct.unpack("<I", fourcc)[0]
+            d3d_map = {
+                20: "BGR888",
+                21: "BGRA8888",
+                22: "BGRX8888",
+                23: "R5G6B5",
+                24: "A1R5G5B5",
+                25: "A1R5G5B5",
+                26: "A4R4G4B4",
+                28: "A8",
+                50: "L8",
+                51: "A8L8",
+            }
+            mode = d3d_map.get(d3dfmt)
+
+    if mode is None and rgb_bits in (32, 24, 16, 8):
+        if rgb_bits == 32:
+            if r_mask == 0x000000FF and g_mask == 0x0000FF00 and b_mask == 0x00FF0000:
+                mode = "RGBA8888"
+            elif r_mask == 0x00FF0000 and g_mask == 0x0000FF00 and b_mask == 0x000000FF:
+                mode = "BGRX8888" if a_mask == 0 else "BGRA8888"
+            elif r_mask or g_mask or b_mask:
+                mode = "BITMASK"
+            else:
+                mode = "BGRA8888"
+        elif rgb_bits == 24:
+            mode = "RGB888" if r_mask == 0x0000FF else "BGR888"
+        elif rgb_bits == 16:
+            if r_mask == 0xF800 and g_mask == 0x07E0 and b_mask == 0x001F:
+                mode = "R5G6B5"
+            elif r_mask == 0x0F00 and g_mask == 0x00F0 and b_mask == 0x000F and a_mask == 0xF000:
+                mode = "A4R4G4B4"
+            elif r_mask == 0x7C00 and g_mask == 0x03E0 and b_mask == 0x001F:
+                mode = "A1R5G5B5"
+            elif (pf_flags & 0x20000) and r_mask == 0x00FF and a_mask == 0xFF00:
+                mode = "A8L8"
+            elif r_mask or g_mask or b_mask or a_mask:
+                mode = "BITMASK"
+        elif rgb_bits == 8:
+            if (pf_flags & 0x2) and r_mask == 0 and a_mask == 0xFF:
+                mode = "A8"
+            else:
+                mode = "L8"
 
     if mode is None:
         return None
@@ -689,10 +1100,21 @@ def decode_dds_to_rgba(data: bytes) -> tuple[int, int, bytes] | None:
     pixels = data[payload_offset:]
     if mode in ("DXT1", "DXT3", "DXT5"):
         rgba = _decode_dxt_blocks(pixels, width, height, mode)
+    elif mode == "BITMASK":
+        rgba = _decode_bitmask_pixels(
+            pixels,
+            width,
+            height,
+            rgb_bits,
+            r_mask,
+            g_mask,
+            b_mask,
+            a_mask,
+            luminance_only=bool(pf_flags & 0x20000),
+        )
     else:
         rgba = _decode_raw_pixels(pixels, width, height, mode)
-        if rgb_bits == 32 and a_mask == 0:
-            # Sem canal alfa explícito -> força opaco
+        if rgb_bits == 32 and a_mask == 0 and not (pf_flags & 0x1):
             ba = bytearray(rgba)
             for i in range(3, len(ba), 4):
                 ba[i] = 255
@@ -705,8 +1127,14 @@ def _expected_tex_bytes(width: int, height: int, fmt: str) -> int:
         return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * 8
     if fmt in ("DXT3", "DXT5"):
         return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * 16
-    if fmt in ("BGRA8888", "RGBA8888"):
+    if fmt in ("BGRA8888", "RGBA8888", "BGRX8888"):
         return width * height * 4
+    if fmt in ("BGR888", "RGB888"):
+        return width * height * 3
+    if fmt in ("R5G6B5", "A4R4G4B4", "A1R5G5B5", "A8L8"):
+        return width * height * 2
+    if fmt in ("L8", "A8"):
+        return width * height
     return 0
 
 
@@ -723,36 +1151,40 @@ def _decode_rx3_texture_section(section: bytes, endian: str) -> tuple[int, int, 
         2: "DXT5",
         3: "BGRA8888",
         4: "RGBA8888",
+        5: "L8",
+        6: "A8L8",
         7: "BGRA8888",
+        8: "RGB888",
+        9: "BGR888",
         10: "DXT1",
         11: "DXT5",
+        0x14: "R5G6B5",
         0x15: "BGRA8888",
         0x16: "BGRA8888",
+        0x19: "A4R4G4B4",
     }
 
-    # Layout padrão EA RX3::Texture:
-    # 0x00: size(4), 0x04: fmt(1), 0x05: type(1), 0x06: pad(2),
-    # 0x08: width(2), 0x0A: height(2), 0x0C: depth(2 ou 1+mips), 0x0E: mips(1), 0x0F: pad(1)
-    # Seguido por tabela de mipmaps (`mips * 8` bytes: pitch + size) e pixels.
     candidates: list[tuple[int, int, str, int]] = []
 
     fmt_b = section[4]
     w_a, h_a, _d_a = struct.unpack_from(f"{endian}HHH", section, 8)
     if fmt_b in fmt_map and 4 <= w_a <= 4096 and 4 <= h_a <= 4096:
-        for mips_a in (section[14], section[13], section[15]):
-            if 1 <= mips_a <= 14:
-                candidates.append((w_a, h_a, fmt_map[fmt_b], mips_a))
+        for raw_mips in (section[14], section[13], section[15]):
+            m = 1 if raw_mips == 0 else raw_mips
+            if 1 <= m <= 14:
+                candidates.append((w_a, h_a, fmt_map[fmt_b], m))
 
-    # Variação alternativa com header onde fmt está em offset 0 e width/height em offset 4
     fmt_c = section[0]
     w_b, h_b = struct.unpack_from(f"{endian}HH", section, 4)
-    mips_b = section[10]
-    if fmt_c in fmt_map and 4 <= w_b <= 4096 and 4 <= h_b <= 4096 and 1 <= mips_b <= 14:
-        candidates.append((w_b, h_b, fmt_map[fmt_c], mips_b))
+    raw_mips_b = section[10]
+    m_b = 1 if raw_mips_b == 0 else raw_mips_b
+    if fmt_c in fmt_map and 4 <= w_b <= 4096 and 4 <= h_b <= 4096 and 1 <= m_b <= 14:
+        candidates.append((w_b, h_b, fmt_map[fmt_c], m_b))
 
+    sec_len = len(section)
     for width, height, fmt, mips in candidates:
         mip0_size = _expected_tex_bytes(width, height, fmt)
-        if mip0_size <= 0 or mip0_size > len(section):
+        if mip0_size <= 0 or mip0_size > sec_len:
             continue
 
         total_mips = 0
@@ -762,21 +1194,33 @@ def _decode_rx3_texture_section(section: bytes, endian: str) -> tuple[int, int, 
             mw = max(1, mw // 2)
             mh = max(1, mh // 2)
 
-        # Testa os possíveis inícios do stream de pixels validando com o tamanho total da seção
+        # Verifica tabela de mipmaps padrão em section[16 : 16 + mips*8]
+        mip_table_offsets: list[int] = []
+        for header_len in (16, 32):
+            off_tbl = header_len + mips * 8
+            off_tbl_16 = (off_tbl + 15) & ~15
+            off_tbl_wide = header_len + mips * 16
+            off_tbl_wide_16 = (off_tbl_wide + 15) & ~15
+            mip_table_offsets.extend([off_tbl, off_tbl_16, off_tbl_wide, off_tbl_wide_16])
+
         offsets_to_try = [
-            16 + mips * 8,
-            (16 + mips * 8 + 15) & ~15,
-            16 + mips * 16,
-            (16 + mips * 16 + 15) & ~15,
-            len(section) - total_mips,
-            len(section) - mip0_size,
+            *mip_table_offsets,
+            sec_len - total_mips,
+            sec_len - mip0_size,
         ]
-        # Procura também offset alinhado logo após tabela de mips que bata com total_mips
-        for off in offsets_to_try:
-            if off < 16 or off + mip0_size > len(section):
+
+        max_pad = max(64, mips * 64 + 64)
+        for off in dict.fromkeys(offsets_to_try):
+            if off < 16 or off + mip0_size > sec_len:
                 continue
-            rem = len(section) - off
-            if rem == total_mips or rem == mip0_size or abs(rem - total_mips) <= 32:
+            rem = sec_len - off
+            exact_or_padded = (
+                rem == total_mips
+                or rem == mip0_size
+                or abs(rem - total_mips) <= max_pad
+                or (mips == 1 and rem <= mip0_size + max_pad)
+            )
+            if exact_or_padded:
                 pixels = section[off : off + mip0_size]
                 rgba = (
                     _decode_dxt_blocks(pixels, width, height, fmt)
@@ -813,14 +1257,12 @@ def decode_rx3_textures(data: bytes) -> list[tuple[int, int, bytes]]:
         pos += 16
         if sec_off == 0 or sec_size < 16 or sec_off + sec_size > len(data):
             continue
-        # `0x7A0B60DA` (e variações) representam seções de imagem no RX3
         chunk = data[sec_off : sec_off + sec_size]
         if sec_type in (0x7A0B60DA, 0x160A3322) or chunk.startswith(b"DDS "):
             decoded = _decode_rx3_texture_section(chunk, endian)
             if decoded is not None:
                 textures.append(decoded)
         else:
-            # Tenta decodificar apenas se o header for consistente com seção de imagem
             decoded = _decode_rx3_texture_section(chunk, endian)
             if decoded is not None:
                 textures.append(decoded)
@@ -861,67 +1303,92 @@ def _cache_dir(project_id: str) -> Path:
     return root
 
 
-def _find_club_crest_loc(index: GameAssetIndex, teamid: int, assetid: int | None = None) -> AssetLocation | None:
+def _dedupe_locs(locs: list[AssetLocation]) -> list[AssetLocation]:
+    seen: set[AssetLocation] = set()
+    out: list[AssetLocation] = []
+    for loc in locs:
+        if loc not in seen:
+            seen.add(loc)
+            out.append(loc)
+    return out
+
+
+def _iter_club_crest_locs(index: GameAssetIndex, teamid: int, assetid: int | None = None) -> list[AssetLocation]:
     ids = [teamid]
     if assetid and assetid != teamid and assetid > 0:
         ids.append(assetid)
+    candidates: list[str] = []
     for tid in ids:
-        loc = index.lookup(
-            f"data/ui/imgassets/crest/l{tid}.dds",
-            f"data/ui/imgassets/crest/light/l{tid}.dds",
-            f"data/ui/imgassets/crest/dark/l{tid}.dds",
-            f"data/ui/imgassets/crest50x50/l{tid}.dds",
-            f"data/ui/imgassets/crest32x32/l{tid}.dds",
-            f"data/ui/imgassets/crest16x16/l{tid}.dds",
-            f"data/ui/imgassets/crest/l{tid}.png",
-            f"data/ui/imgassets/crest/l{tid}.rx3",
-            f"data/ui/imgassets/crest/t{tid}.dds",
+        candidates.extend(
+            [
+                f"data/ui/imgassets/crest/l{tid}.dds",
+                f"data/ui/imgassets/crest/l{tid}.png",
+                f"data/ui/imgassets/crest/l{tid}.rx3",
+                f"data/ui/imgassets/crest/256x256/l{tid}.dds",
+                f"data/ui/imgassets/crest/256x256/l{tid}.png",
+                f"data/ui/imgassets/crest/light/l{tid}.dds",
+                f"data/ui/imgassets/crest/light/l{tid}.png",
+                f"data/ui/imgassets/crest/dark/l{tid}.dds",
+                f"data/ui/imgassets/crest/dark/l{tid}.png",
+                f"data/ui/imgassets/crest/128x128/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/light/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/dark/l{tid}.dds",
+                f"data/ui/imgassets/crest/50x50/l{tid}.dds",
+                f"data/ui/imgassets/crest32x32/l{tid}.dds",
+                f"data/ui/imgassets/crest/32x32/l{tid}.dds",
+                f"data/ui/imgassets/crest16x16/l{tid}.dds",
+                f"data/ui/imgassets/crest/t{tid}.dds",
+                f"data/ui/imgassets/crest/m{tid}.dds",
+                f"data/ui/imgassets/crest/s{tid}.dds",
+                f"data/ui/imgassets/crest/{tid}.dds",
+                f"data/ui/imgassets/crest/{tid}.png",
+            ]
         )
-        if loc is not None:
-            return loc
-        for ext in ("dds", "png", "rx3"):
-            bl = index.lookup_basename(f"l{tid}.{ext}", must_contain=("crest",))
-            if bl is not None:
-                return bl
-    return None
+    locs = index.lookup_all(*candidates)
+    for tid in ids:
+        for prefix in ("l", "t", ""):
+            for ext in ("dds", "png", "rx3"):
+                locs.extend(index.lookup_basename_all(f"{prefix}{tid}.{ext}", must_contain=("crest",)))
+    return _dedupe_locs(locs)
 
 
-def _find_league_logo_loc(index: GameAssetIndex, leagueid: int, slot: str) -> AssetLocation | None:
+def _iter_league_logo_locs(index: GameAssetIndex, leagueid: int, slot: str) -> list[AssetLocation]:
     if slot == "banner":
-        loc = index.lookup(
+        candidates = [
             f"data/ui/imgassets/leagues/l{leagueid}_banner.dds",
             f"data/ui/imgassets/leagues/b{leagueid}.dds",
             f"data/ui/imgassets/leaguelogos/b{leagueid}.dds",
             f"data/ui/imgassets/leaguebanners/l{leagueid}.dds",
             f"data/ui/imgassets/matchbanner/l{leagueid}.dds",
             f"data/ui/imgassets/leagues/l{leagueid}_banner.png",
-        )
-        if loc is not None:
-            return loc
-        for name in (f"b{leagueid}.dds", f"l{leagueid}_banner.dds", f"b{leagueid}.png"):
-            bl = index.lookup_basename(name, must_contain=("league", "comp", "banner"))
-            if bl is not None:
-                return bl
-        return None
+            f"data/ui/imgassets/leagues/b{leagueid}.png",
+            f"data/ui/imgassets/leagues/b{leagueid}.rx3",
+        ]
+        locs = index.lookup_all(*candidates)
+        for name in (f"b{leagueid}.dds", f"l{leagueid}_banner.dds", f"b{leagueid}.png", f"l{leagueid}_banner.png"):
+            locs.extend(index.lookup_basename_all(name, must_contain=("league", "comp", "banner")))
+        return _dedupe_locs(locs)
 
-    loc = index.lookup(
+    candidates = [
         f"data/ui/imgassets/leagues/l{leagueid}.dds",
-        f"data/ui/imgassets/leaguelogos/l{leagueid}.dds",
-        f"data/ui/imgassets/compobj/l{leagueid}.dds",
-        f"data/ui/imgassets/crest/league/l{leagueid}.dds",
         f"data/ui/imgassets/leagues/l{leagueid}.png",
         f"data/ui/imgassets/leagues/l{leagueid}.rx3",
-    )
-    if loc is not None:
-        return loc
+        f"data/ui/imgassets/leagues/256x256/l{leagueid}.dds",
+        f"data/ui/imgassets/leaguelogos/l{leagueid}.dds",
+        f"data/ui/imgassets/leaguelogos/l{leagueid}.png",
+        f"data/ui/imgassets/compobj/l{leagueid}.dds",
+        f"data/ui/imgassets/crest/league/l{leagueid}.dds",
+        f"data/ui/imgassets/leagues/light/l{leagueid}.dds",
+        f"data/ui/imgassets/leagues/dark/l{leagueid}.dds",
+    ]
+    locs = index.lookup_all(*candidates)
     for ext in ("dds", "png", "rx3"):
-        bl = index.lookup_basename(f"l{leagueid}.{ext}", must_contain=("league", "compobj"))
-        if bl is not None:
-            return bl
-    return None
+        locs.extend(index.lookup_basename_all(f"l{leagueid}.{ext}", must_contain=("league", "compobj")))
+    return _dedupe_locs(locs)
 
 
-def _find_miniface_loc(index: GameAssetIndex, playerid: int, headassetid: int = 0) -> AssetLocation | None:
+def _iter_miniface_locs(index: GameAssetIndex, playerid: int, headassetid: int = 0) -> list[AssetLocation]:
     candidates: list[str] = []
     ids = [playerid]
     if headassetid > 0 and headassetid != playerid:
@@ -929,38 +1396,52 @@ def _find_miniface_loc(index: GameAssetIndex, playerid: int, headassetid: int = 
     for pid in ids:
         candidates.extend(
             [
+                f"data/ui/imgassets/heads/2dheads/p{pid}.dds",
+                f"data/ui/imgassets/heads/2dheads/p{pid}.png",
+                f"data/ui/imgassets/heads/2dheads/p{pid}.rx3",
+                f"data/ui/imgassets/heads/2dheads/{pid}.dds",
+                f"data/ui/imgassets/heads/2dheads/{pid}.png",
                 f"data/ui/imgassets/heads/p{pid}.dds",
-                f"data/ui/imgassets/heads/2d/p{pid}.dds",
-                f"data/ui/imgassets/players/p{pid}.dds",
                 f"data/ui/imgassets/heads/p{pid}.png",
                 f"data/ui/imgassets/heads/p{pid}.rx3",
+                f"data/ui/imgassets/heads/2d/p{pid}.dds",
+                f"data/ui/imgassets/heads/128x128/p{pid}.dds",
+                f"data/ui/imgassets/heads/256x256/p{pid}.dds",
+                f"data/ui/imgassets/heads/{pid}.dds",
+                f"data/ui/imgassets/players/p{pid}.dds",
+                f"data/ui/imgassets/players/{pid}.dds",
+                f"data/ui/imgassets/playerheads/p{pid}.dds",
+                f"data/ui/imgassets/minifaces/p{pid}.dds",
             ]
         )
-    loc = index.lookup(*candidates)
-    if loc is not None:
-        return loc
+    locs = index.lookup_all(*candidates)
     for pid in ids:
-        for ext in ("dds", "png", "rx3"):
-            bl = index.lookup_basename(f"p{pid}.{ext}", must_contain=("heads", "players"))
-            if bl is not None:
-                return bl
-    return None
+        for prefix in ("p", ""):
+            for ext in ("dds", "png", "rx3"):
+                locs.extend(
+                    index.lookup_basename_all(
+                        f"{prefix}{pid}.{ext}",
+                        must_contain=("head", "2dhead", "miniface", "player"),
+                    )
+                )
+    return _dedupe_locs(locs)
 
 
-def _find_kit_loc(
+def _iter_kit_locs(
     index: GameAssetIndex,
     teamid: int,
     kit_type: str,
     assetid: int | None = None,
     year: int | None = None,
-) -> AssetLocation | None:
+) -> list[AssetLocation]:
     knum = KIT_TYPE_TO_NUM.get(kit_type)
     if knum is None:
-        return None
+        return []
     ids = [teamid]
     if assetid and assetid != teamid and assetid > 0:
         ids.append(assetid)
 
+    locs: list[AssetLocation] = []
     for tid in ids:
         cands: list[str] = []
         if year is not None and year >= 0:
@@ -974,32 +1455,118 @@ def _find_kit_loc(
                 f"data/ui/imgassets/kits/j{knum}_{tid}_0.dds",
             ]
         )
-        loc = index.lookup(*cands)
-        if loc is not None:
-            return loc
-        # Qualquer variação `kit_{tid}_{knum}_*.rx3`
-        pref = index.lookup_prefix(f"data/sceneassets/kit/kit_{tid}_{knum}_", ".rx3")
-        if pref is not None:
-            return pref
-        bl = index.lookup_basename(f"kit_{tid}_{knum}_0.rx3")
-        if bl is not None:
-            return bl
+        locs.extend(index.lookup_all(*cands))
+        locs.extend(index.lookup_prefix_all(f"data/sceneassets/kit/kit_{tid}_{knum}_", ".rx3"))
+        locs.extend(index.lookup_basename_all(f"kit_{tid}_{knum}_0.rx3"))
+    return _dedupe_locs(locs)
+
+
+def _extract_first_valid(
+    idx: GameAssetIndex,
+    project_id: str | None,
+    cache_key: str,
+    locs: list[AssetLocation],
+    frame: int = 0,
+) -> tuple[Path, int, list[dict[str, int]]] | None:
+    if not locs:
+        return None
+
+    cdir: Path | None = None
+    meta_file: Path | None = None
+    if project_id:
+        cdir = _cache_dir(project_id)
+        meta_file = (cdir / f"{cache_key}.meta.json").resolve()
+        if not meta_file.is_relative_to(cdir):
+            return None
+        if meta_file.is_file():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                frames = meta.get("frames", [])
+                count = int(meta.get("count", len(frames)))
+                if count > 0:
+                    fidx = max(0, min(frame, count - 1))
+                    png_path = (cdir / f"{cache_key}_f{fidx}.png").resolve()
+                    if png_path.is_relative_to(cdir) and png_path.is_file():
+                        return png_path, count, frames
+            except (OSError, ValueError, TypeError):
+                pass
+
+    miss_id = (idx.cache_key, cache_key)
+    with _INDEX_LOCK:
+        if miss_id in _MISS_CACHE:
+            return None
+
+    for loc in locs:
+        raw = _read_location_bytes(loc)
+        if not raw:
+            continue
+        pngs = decode_asset_to_pngs(raw)
+        if not pngs:
+            continue
+
+        if cdir is None or meta_file is None:
+            return (Path(""), len(pngs), [{"index": i, "width": w, "height": h} for i, (w, h, _b) in enumerate(pngs)])
+
+        frames_meta: list[dict[str, int]] = []
+        for i, (w, h, png_bytes) in enumerate(pngs):
+            target = (cdir / f"{cache_key}_f{i}.png").resolve()
+            if target.is_relative_to(cdir):
+                target.write_bytes(png_bytes)
+                frames_meta.append({"index": i, "width": w, "height": h})
+
+        if not frames_meta:
+            continue
+        meta_file.write_text(
+            json.dumps({"count": len(frames_meta), "frames": frames_meta}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        chosen = max(0, min(frame, len(frames_meta) - 1))
+        chosen_path = (cdir / f"{cache_key}_f{chosen}.png").resolve()
+        if chosen_path.is_file():
+            return chosen_path, len(frames_meta), frames_meta
+
+    with _INDEX_LOCK:
+        _MISS_CACHE.add(miss_id)
     return None
 
 
-def has_club_crest(conn: sqlite3.Connection, teamid: int, assetid: int | None = None) -> bool:
+def has_club_crest(
+    conn: sqlite3.Connection,
+    teamid: int,
+    assetid: int | None = None,
+    project_id: str | None = None,
+) -> bool:
     idx = get_game_index(conn)
-    return idx is not None and _find_club_crest_loc(idx, teamid, assetid) is not None
+    if idx is None:
+        return False
+    locs = _iter_club_crest_locs(idx, teamid, assetid)
+    return _extract_first_valid(idx, project_id, f"crest_{teamid}", locs, frame=0) is not None
 
 
-def has_league_logo(conn: sqlite3.Connection, leagueid: int, slot: str = "main") -> bool:
+def has_league_logo(
+    conn: sqlite3.Connection,
+    leagueid: int,
+    slot: str = "main",
+    project_id: str | None = None,
+) -> bool:
     idx = get_game_index(conn)
-    return idx is not None and _find_league_logo_loc(idx, leagueid, slot) is not None
+    if idx is None:
+        return False
+    locs = _iter_league_logo_locs(idx, leagueid, slot)
+    return _extract_first_valid(idx, project_id, f"league_{leagueid}_{slot}", locs, frame=0) is not None
 
 
-def has_player_miniface(conn: sqlite3.Connection, playerid: int, headassetid: int = 0) -> bool:
+def has_player_miniface(
+    conn: sqlite3.Connection,
+    playerid: int,
+    headassetid: int = 0,
+    project_id: str | None = None,
+) -> bool:
     idx = get_game_index(conn)
-    return idx is not None and _find_miniface_loc(idx, playerid, headassetid) is not None
+    if idx is None:
+        return False
+    locs = _iter_miniface_locs(idx, playerid, headassetid)
+    return _extract_first_valid(idx, project_id, f"face_{playerid}", locs, frame=0) is not None
 
 
 def has_kit_asset(
@@ -1010,58 +1577,7 @@ def has_kit_asset(
     year: int | None = None,
 ) -> bool:
     idx = get_game_index(conn)
-    return idx is not None and _find_kit_loc(idx, teamid, kit_type, assetid, year) is not None
-
-
-def _extract_and_cache(
-    project_id: str,
-    cache_key: str,
-    loc: AssetLocation,
-    frame: int = 0,
-) -> tuple[Path, int, list[dict[str, int]]] | None:
-    cdir = _cache_dir(project_id)
-    meta_file = (cdir / f"{cache_key}.meta.json").resolve()
-    if not meta_file.is_relative_to(cdir):
-        return None
-
-    if meta_file.is_file():
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            frames = meta.get("frames", [])
-            count = int(meta.get("count", len(frames)))
-            if count > 0:
-                idx = max(0, min(frame, count - 1))
-                png_path = (cdir / f"{cache_key}_f{idx}.png").resolve()
-                if png_path.is_relative_to(cdir) and png_path.is_file():
-                    return png_path, count, frames
-        except (OSError, ValueError, TypeError):
-            pass
-
-    raw = _read_location_bytes(loc)
-    if not raw:
-        return None
-    pngs = decode_asset_to_pngs(raw)
-    if not pngs:
-        return None
-
-    frames_meta: list[dict[str, int]] = []
-    for i, (w, h, png_bytes) in enumerate(pngs):
-        target = (cdir / f"{cache_key}_f{i}.png").resolve()
-        if target.is_relative_to(cdir):
-            target.write_bytes(png_bytes)
-            frames_meta.append({"index": i, "width": w, "height": h})
-
-    if not frames_meta:
-        return None
-    meta_file.write_text(
-        json.dumps({"count": len(frames_meta), "frames": frames_meta}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    chosen = max(0, min(frame, len(frames_meta) - 1))
-    chosen_path = (cdir / f"{cache_key}_f{chosen}.png").resolve()
-    if not chosen_path.is_file():
-        return None
-    return chosen_path, len(frames_meta), frames_meta
+    return idx is not None and bool(_iter_kit_locs(idx, teamid, kit_type, assetid, year))
 
 
 def get_club_crest_png(
@@ -1073,10 +1589,8 @@ def get_club_crest_png(
     idx = get_game_index(conn)
     if idx is None:
         return None
-    loc = _find_club_crest_loc(idx, teamid, assetid)
-    if loc is None:
-        return None
-    res = _extract_and_cache(project_id, f"crest_{teamid}", loc, frame=0)
+    locs = _iter_club_crest_locs(idx, teamid, assetid)
+    res = _extract_first_valid(idx, project_id, f"crest_{teamid}", locs, frame=0)
     return res[0] if res else None
 
 
@@ -1089,10 +1603,8 @@ def get_league_logo_png(
     idx = get_game_index(conn)
     if idx is None:
         return None
-    loc = _find_league_logo_loc(idx, leagueid, slot)
-    if loc is None:
-        return None
-    res = _extract_and_cache(project_id, f"league_{leagueid}_{slot}", loc, frame=0)
+    locs = _iter_league_logo_locs(idx, leagueid, slot)
+    res = _extract_first_valid(idx, project_id, f"league_{leagueid}_{slot}", locs, frame=0)
     return res[0] if res else None
 
 
@@ -1105,10 +1617,8 @@ def get_player_miniface_png(
     idx = get_game_index(conn)
     if idx is None:
         return None
-    loc = _find_miniface_loc(idx, playerid, headassetid)
-    if loc is None:
-        return None
-    res = _extract_and_cache(project_id, f"face_{playerid}", loc, frame=0)
+    locs = _iter_miniface_locs(idx, playerid, headassetid)
+    res = _extract_first_valid(idx, project_id, f"face_{playerid}", locs, frame=0)
     return res[0] if res else None
 
 
@@ -1124,10 +1634,8 @@ def get_kit_texture_png(
     idx = get_game_index(conn)
     if idx is None:
         return None
-    loc = _find_kit_loc(idx, teamid, kit_type, assetid=assetid, year=year)
-    if loc is None:
-        return None
-    return _extract_and_cache(project_id, f"kit_{teamid}_{kit_type}", loc, frame=frame)
+    locs = _iter_kit_locs(idx, teamid, kit_type, assetid=assetid, year=year)
+    return _extract_first_valid(idx, project_id, f"kit_{teamid}_{kit_type}", locs, frame=frame)
 
 
 def get_kit_texture_info(

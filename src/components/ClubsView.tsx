@@ -248,6 +248,11 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
 
   const [releaseTarget, setReleaseTarget] = useState<ClubDetail['squad'][number] | null>(null);
   const [releasing, setReleasing] = useState(false);
+  const [failedImgUrls, setFailedImgUrls] = useState<Record<string, true>>({});
+
+  const markImgFailed = useCallback((url: string) => {
+    setFailedImgUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -1123,10 +1128,11 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                     </legend>
                     <div className="flex flex-col items-center gap-2">
                       <div className="flex h-[220px] w-[220px] items-center justify-center overflow-hidden border border-[#9aa5b1] bg-white">
-                        {detail.logo_url ? (
+                        {detail.logo_url && !failedImgUrls[detail.logo_url] ? (
                           <img
                             src={detail.logo_url}
                             alt={detail.teamname}
+                            onError={() => markImgFailed(detail.logo_url!)}
                             className="h-[206px] w-[206px] object-contain"
                           />
                         ) : (
@@ -1171,10 +1177,11 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                         ] as const).map((sz) => (
                           <div key={sz.label} className="flex flex-col items-center gap-0.5">
                             <div className="flex h-14 w-full items-center justify-center border border-[#c5cbd3] bg-white">
-                              {detail.logo_url ? (
+                              {detail.logo_url && !failedImgUrls[detail.logo_url] ? (
                                 <img
                                   src={detail.logo_url}
                                   alt=""
+                                  onError={() => markImgFailed(detail.logo_url!)}
                                   className={`${sz.cls} object-contain`}
                                 />
                               ) : (
@@ -1643,10 +1650,11 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                     Placa Publicitária (Adboard)
                   </legend>
                   <div className="flex h-36 w-full items-center justify-center overflow-hidden border border-[#9aa5b1] bg-white">
-                    {detail.adboard_url ? (
+                    {detail.adboard_url && !failedImgUrls[detail.adboard_url] ? (
                       <img
                         src={detail.adboard_url}
                         alt="Placa publicitária"
+                        onError={() => markImgFailed(detail.adboard_url!)}
                         className="h-full w-full object-contain"
                       />
                     ) : (
@@ -1682,10 +1690,11 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                     Bandeira do Clube (Flag)
                   </legend>
                   <div className="flex h-36 w-full items-center justify-center overflow-hidden border border-[#9aa5b1] bg-white">
-                    {detail.flag_url ? (
+                    {detail.flag_url && !failedImgUrls[detail.flag_url] ? (
                       <img
                         src={detail.flag_url}
                         alt="Bandeira do clube"
+                        onError={() => markImgFailed(detail.flag_url!)}
                         className="h-full w-full object-contain"
                       />
                     ) : (
@@ -1753,7 +1762,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                           collarType={kitDraft.collar_type}
                           logoUrl={detail.logo_url}
                         />
-                        {kitDraft.image_url && (
+                        {kitDraft.image_url && !failedImgUrls[kitDraft.image_url] && (
                           <div className="w-full border border-[#c5cbd3] bg-white p-2 text-center">
                             <p className="mb-1 text-[11px] font-medium text-[#333]">
                               Textura customizada salva
@@ -1761,6 +1770,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                             <img
                               src={kitDraft.image_url}
                               alt={`Textura ${kitDraft.kit_type}`}
+                              onError={() => markImgFailed(kitDraft.image_url!)}
                               className="mx-auto max-h-28 object-contain"
                             />
                           </div>
@@ -1786,11 +1796,18 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                             return (
                               <>
                                 <div className="flex h-48 w-full items-center justify-center overflow-hidden border border-[#adb5bd] bg-[#e9ecef] p-1">
-                                  <img
-                                    src={`${kitDraft.game_image_base_url}&frame=${activeFrame.index}`}
-                                    alt={`Textura real FIFA 14 (${kitDraft.kit_type})`}
-                                    className="max-h-44 max-w-full object-contain"
-                                  />
+                                  {!failedImgUrls[`${kitDraft.game_image_base_url}&frame=${activeFrame.index}`] ? (
+                                    <img
+                                      src={`${kitDraft.game_image_base_url}&frame=${activeFrame.index}`}
+                                      alt={`Textura real FIFA 14 (${kitDraft.kit_type})`}
+                                      onError={() =>
+                                        markImgFailed(`${kitDraft.game_image_base_url}&frame=${activeFrame.index}`)
+                                      }
+                                      className="max-h-44 max-w-full object-contain"
+                                    />
+                                  ) : (
+                                    <span className="text-[11px] text-[#666]">Textura indisponível</span>
+                                  )}
                                 </div>
                                 <div className="flex items-center justify-between gap-1 text-[11px] text-[#333]">
                                   <button

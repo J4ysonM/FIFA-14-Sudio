@@ -14,11 +14,13 @@ import {
   HardDriveUpload,
   History,
   LogOut,
+  Plus,
   RefreshCw,
   Save,
   Search,
   Shield,
   ShieldCheck,
+  Trash2,
   Trophy,
   Undo2,
   UserPlus,
@@ -125,6 +127,9 @@ export default function App() {
   const [undoCount, setUndoCount] = useState(0);
   const [nextUndo, setNextUndo] = useState<UndoEntry | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [deleteConfirmProject, setDeleteConfirmProject] = useState<ProjectSummary | null>(null);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [newProjectTrigger, setNewProjectTrigger] = useState(0);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'info' | 'success' | 'error'; text: string }>({
     kind: 'info',
     text: 'Pronto',
@@ -426,12 +431,64 @@ export default function App() {
     }
   }, []);
 
+  const handleStartNewProject = useCallback(() => {
+    setOpenMenu(null);
+    setTab('projects');
+    setNewProjectTrigger((k) => k + 1);
+    setStatusMessage({
+      kind: 'info',
+      text: 'Preencha um nome abaixo ou abra o FIFA 14 para iniciar um novo projeto.',
+    });
+  }, []);
+
+  const handleConfirmDeleteProject = useCallback(async () => {
+    if (!deleteConfirmProject) return;
+    const removed = deleteConfirmProject;
+    setDeletingProject(true);
+    try {
+      await api.deleteProject(removed.id);
+      const list = await api.listProjects();
+      setProjects(list);
+      setRecents((prev) => {
+        const updated = prev.filter((item) => item.id !== removed.id);
+        try {
+          window.localStorage.setItem(RECENTS_STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // ignorar
+        }
+        return updated;
+      });
+      if (activeProjectId === removed.id) {
+        setActiveProjectId(null);
+        setSelectedLeagueForClubs(null);
+        try {
+          window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
+        } catch {
+          // ignorar
+        }
+        setTab('projects');
+        setNewProjectTrigger((k) => k + 1);
+      }
+      setDeleteConfirmProject(null);
+      notify(
+        'success',
+        `Projeto "${removed.nome}" excluído com segurança (FIFA 14 original intacto).`,
+      );
+    } catch (err) {
+      notify('error', err instanceof ApiError ? err.message : 'Erro ao excluir projeto.');
+    } finally {
+      setDeletingProject(false);
+    }
+  }, [activeProjectId, deleteConfirmProject, notify]);
+
   // Atalhos globais clássicos de modding FIFA (Ctrl+O, Ctrl+S, F5, Ctrl+1..5, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (openMenu !== null) {
           setOpenMenu(null);
+        } else if (deleteConfirmProject && !deletingProject) {
+          setDeleteConfirmProject(null);
         } else if (openDialog) {
           setOpenDialog(null);
         } else if (showAbout) {
@@ -503,7 +560,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [backendStatus, activeProjectId, openMenu, openDialog, showAbout, triggerSave, triggerValidation, triggerUndo]);
+  }, [
+    backendStatus,
+    activeProjectId,
+    openMenu,
+    deleteConfirmProject,
+    deletingProject,
+    openDialog,
+    showAbout,
+    triggerSave,
+    triggerValidation,
+    triggerUndo,
+  ]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -844,11 +912,36 @@ export default function App() {
 
             <button
               type="button"
+              onClick={handleStartNewProject}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Plus className="h-3.5 w-3.5 opacity-80" />
+                Novo projeto...
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => navigate('projects')}
               className={menuItemClass}
             >
               <span className="pl-5">Gerenciador de Projetos...</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+O</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProject}
+              onClick={() => {
+                if (!activeProject) return;
+                setOpenMenu(null);
+                setDeleteConfirmProject(activeProject);
+              }}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Trash2 className="h-3.5 w-3.5 opacity-80" />
+                Excluir projeto atual...
+              </span>
             </button>
             <button
               type="button"
@@ -996,6 +1089,32 @@ export default function App() {
           'projeto',
           'Projeto',
           <>
+            <button
+              type="button"
+              onClick={handleStartNewProject}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Plus className="h-3.5 w-3.5 opacity-80" />
+                Novo projeto...
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProject}
+              onClick={() => {
+                if (!activeProject) return;
+                setOpenMenu(null);
+                setDeleteConfirmProject(activeProject);
+              }}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Trash2 className="h-3.5 w-3.5 opacity-80" />
+                Excluir projeto atual...
+              </span>
+            </button>
+            <div className="my-1 border-t border-[#d8dde3]" />
             {projects.length === 0 ? (
               <div className="px-3 py-1.5 text-[12px] text-[#7a828c]">Nenhum projeto salvo</div>
             ) : (
@@ -1129,8 +1248,8 @@ export default function App() {
           </button>
         </div>
 
-        {/* Seletor discreto do projeto ativo */}
-        <div className="hidden items-center gap-2 pr-1 sm:flex">
+        {/* Seletor discreto do projeto ativo + ações rápidas */}
+        <div className="hidden items-center gap-1.5 pr-1 sm:flex">
           <label htmlFor="active-project-select" className="whitespace-nowrap text-[12px] text-[#495057]">
             Projeto:
           </label>
@@ -1146,7 +1265,7 @@ export default function App() {
                 if (tab === 'projects') setTab('players');
               }
             }}
-            className="h-7 min-w-[180px] rounded-[2px] border border-[#adadad] bg-white px-2 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
+            className="h-7 min-w-[160px] rounded-[2px] border border-[#adadad] bg-white px-2 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
           >
             {projects.length === 0 ? (
               <option value="">(Nenhum projeto)</option>
@@ -1158,6 +1277,29 @@ export default function App() {
               ))
             )}
           </select>
+          <button
+            type="button"
+            onClick={handleStartNewProject}
+            title="Criar um novo projeto"
+            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] font-medium text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#005a9e]" />
+            Novo
+          </button>
+          <button
+            type="button"
+            disabled={!activeProject}
+            onClick={() => activeProject && setDeleteConfirmProject(activeProject)}
+            title={
+              activeProject
+                ? `Excluir o projeto "${activeProject.nome}" e começar outro`
+                : 'Nenhum projeto ativo para excluir'
+            }
+            className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] font-medium text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2] disabled:cursor-not-allowed disabled:text-[#98a0aa] disabled:hover:border-[#adadad] disabled:hover:bg-[#e1e1e1]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Excluir
+          </button>
         </div>
       </div>
 
@@ -1173,10 +1315,12 @@ export default function App() {
           <ProjectsView
             projects={projects}
             activeProjectId={activeProjectId}
+            focusNewKey={newProjectTrigger}
             openingFifa14={openingFifa14}
             onQuickOpenFifa14={() => openFifa14WithPayload()}
             onOpenSelectLanDb={handleOpenSelectLanDb}
             onOpenSelectAll={handleOpenSelectAll}
+            onRequestDelete={(p) => setDeleteConfirmProject(p)}
             onSelectProject={(id) => {
               setActiveProjectId(id);
               const found = projects.find((p) => p.id === id);
@@ -1218,14 +1362,10 @@ export default function App() {
                 return updated;
               });
               if (activeProjectId === id) {
-                const nextId = list.length > 0 ? list[0].id : null;
-                setActiveProjectId(nextId);
+                setActiveProjectId(null);
+                setSelectedLeagueForClubs(null);
                 try {
-                  if (nextId) {
-                    window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, nextId);
-                  } else {
-                    window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
-                  }
+                  window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
                 } catch {
                   // ignorar
                 }
@@ -1714,6 +1854,59 @@ export default function App() {
                   className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] text-white hover:bg-[#0063b1]"
                 >
                   OK
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal confirmar exclusão de projeto */}
+      {deleteConfirmProject && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar exclusão do projeto"
+        >
+          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              <span>Excluir projeto</span>
+              <button
+                type="button"
+                disabled={deletingProject}
+                onClick={() => setDeleteConfirmProject(null)}
+                className="px-1.5 text-[#555] hover:bg-[#e81123] hover:text-white disabled:opacity-50"
+              >
+                ×
+              </button>
+            </div>
+            <div className="space-y-2 p-4 text-[12px] leading-relaxed text-[#222]">
+              <p>
+                Tem certeza que deseja excluir o projeto{' '}
+                <strong>{deleteConfirmProject.nome}</strong>?
+              </p>
+              <p className="text-[#495057]">
+                Apenas a cópia isolada do projeto (banco SQLite, logos e kits extraídos) será
+                apagada. Os arquivos originais do seu FIFA 14 e seus backups de patch{' '}
+                <strong>não serão alterados</strong>.
+              </p>
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  disabled={deletingProject}
+                  onClick={() => setDeleteConfirmProject(null)}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingProject}
+                  onClick={handleConfirmDeleteProject}
+                  className="border border-[#991b1b] bg-[#dc2626] px-4 py-1 font-medium text-white hover:bg-[#b91c1c] disabled:opacity-50"
+                >
+                  {deletingProject ? 'Excluindo...' : 'Excluir e recomeçar'}
                 </button>
               </div>
             </div>

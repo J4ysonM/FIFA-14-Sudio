@@ -149,6 +149,11 @@ export function PlayerCm14Editor({
   });
   const [cols, setCols] = useState<Record<string, number>>({});
   const [rawMeta, setRawMeta] = useState<RawMetaDraft>(() => buildRawMeta(undefined));
+  const [failedImgUrls, setFailedImgUrls] = useState<Record<string, true>>({});
+
+  const markImgFailed = useCallback((url: string) => {
+    setFailedImgUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
 
   const faceInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -404,10 +409,11 @@ export function PlayerCm14Editor({
                   {/* Miniface */}
                   <div className="flex w-[108px] shrink-0 flex-col gap-1.5">
                     <div className="flex h-[108px] w-[108px] items-center justify-center overflow-hidden border border-[#9aa5b1] bg-white">
-                      {detail.face_url ? (
+                      {detail.face_url && !failedImgUrls[detail.face_url] ? (
                         <img
                           src={detail.face_url}
                           alt={displayName}
+                          onError={() => markImgFailed(detail.face_url!)}
                           className="h-full w-full object-cover"
                         />
                       ) : (
@@ -727,10 +733,11 @@ export function PlayerCm14Editor({
                 <div className="flex items-center justify-between gap-2 border border-[#c5cbd3] bg-white p-2">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden border border-[#d0d7de] bg-[#f8f9fa]">
-                      {detail.team?.logo_url ? (
+                      {detail.team?.logo_url && !failedImgUrls[detail.team.logo_url] ? (
                         <img
                           src={detail.team.logo_url}
                           alt={detail.team.teamname}
+                          onError={() => markImgFailed(detail.team!.logo_url!)}
                           className="h-10 w-10 object-contain"
                         />
                       ) : (
@@ -1073,10 +1080,11 @@ export function PlayerCm14Editor({
                 Miniface / Retrato
               </legend>
               <div className="flex h-48 w-48 items-center justify-center overflow-hidden border border-[#9aa5b1] bg-white">
-                {detail.face_url ? (
+                {detail.face_url && !failedImgUrls[detail.face_url] ? (
                   <img
                     src={detail.face_url}
                     alt={displayName}
+                    onError={() => markImgFailed(detail.face_url!)}
                     className="h-full w-full object-cover"
                   />
                 ) : (
