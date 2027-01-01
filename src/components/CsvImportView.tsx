@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import { Upload } from 'lucide-react';
 import { CSV_SCHEMA_FIELDS, formatPosition, guessCsvMapping } from '../lib/fifa';
 import {
@@ -68,7 +68,7 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
     }
   };
 
-  const handleImport = async () => {
+  const handleImport = useCallback(async () => {
     if (!file || Object.keys(activeMapping).length === 0) return;
     setImporting(true);
     try {
@@ -81,42 +81,54 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
     } finally {
       setImporting(false);
     }
-  };
+  }, [file, activeMapping, projectId, onNotify, onImported]);
+
+  useEffect(() => {
+    const onGlobalSave = (e: Event) => {
+      if (file && Object.keys(activeMapping).length > 0 && !importing) {
+        e.preventDefault();
+        handleImport();
+      }
+    };
+    window.addEventListener('fifa14:save', onGlobalSave);
+    return () => window.removeEventListener('fifa14:save', onGlobalSave);
+  }, [file, activeMapping, importing, handleImport]);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold text-white">Importar CSV</h2>
-        <p className="mt-1 text-sm text-[#929bad]">
-          Envie uma planilha (.csv) com jogadores. Você pode testar tudo antes em modo prévia sem
-          gravar nada no projeto.
-        </p>
+    <div className="mx-auto w-full max-w-5xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
+      <div className="border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2 text-[13px] font-semibold text-[#1a1f26]">
+        Importador de Jogadores via CSV
       </div>
 
-      {/* Upload */}
-      <div className="rounded-xl border border-[#232836] bg-[#151820] p-6">
-        <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-[#343c52] bg-[#0f1115] px-6 py-8 text-center transition-colors hover:border-[#16a34a]">
-          <Upload className="h-6 w-6 text-[#929bad]" />
-          <span className="mt-2 text-sm font-medium text-white">
-            {file ? file.name : 'Clique para escolher um arquivo CSV'}
-          </span>
-          <span className="mt-1 text-xs text-[#7e879b]">
-            Aceita vírgula, ponto-e-vírgula ou tab · UTF-8 ou Latin-1
-          </span>
-          <input type="file" accept=".csv,text/csv" onChange={handleFileChange} className="sr-only" />
-        </label>
+      <div className="space-y-4 bg-white p-4">
+        <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">Arquivo CSV</legend>
+          <label className="mt-1 flex cursor-pointer items-center justify-center gap-3 border border-dashed border-[#8a96a3] bg-[#f8f9fa] px-4 py-5 text-[12px] text-[#222] hover:border-[#0078d7] hover:bg-[#e5f1fb]">
+            <Upload className="h-5 w-5 text-[#495057]" />
+            <span>
+              {file ? (
+                <strong>{file.name}</strong>
+              ) : (
+                'Clique para selecionar um arquivo .csv (UTF-8 ou Latin-1)'
+              )}
+            </span>
+            <input type="file" accept=".csv,text/csv" onChange={handleFileChange} className="sr-only" />
+          </label>
+        </fieldset>
 
         {headers.length > 0 && (
-          <div className="mt-6">
-            <h3 className="mb-3 text-sm font-semibold text-white">Mapeamento de colunas</h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+            <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+              Mapeamento de Colunas
+            </legend>
+            <div className="mt-1 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {headers.map((col) => (
-                <label key={col} className="block text-xs text-[#929bad]">
-                  Coluna: <span className="font-mono text-[#e6e8ec]">{col}</span>
+                <label key={col} className="block text-[11px] text-[#333]">
+                  Coluna: <span className="font-mono font-semibold">{col}</span>
                   <select
                     value={mapping[col] || ''}
                     onChange={(e) => setMapping((prev) => ({ ...prev, [col]: e.target.value }))}
-                    className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
+                    className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
                   >
                     {CSV_SCHEMA_FIELDS.map((f) => (
                       <option key={f.value} value={f.value}>
@@ -128,12 +140,12 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
               ))}
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+            <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={handlePreview}
                 disabled={loadingPreview}
-                className="whitespace-nowrap shrink-0 rounded-lg border border-[#2a3040] px-4 py-2 text-sm font-medium text-[#e6e8ec] transition-colors hover:bg-[#1f2431] disabled:opacity-50"
+                className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[12px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
               >
                 {loadingPreview ? 'Analisando...' : 'Pré-visualizar (Dry-Run)'}
               </button>
@@ -141,90 +153,80 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
                 type="button"
                 onClick={handleImport}
                 disabled={importing}
-                className="whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#15803d] disabled:opacity-50"
+                className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
               >
                 {importing ? 'Importando...' : 'Confirmar importação'}
               </button>
             </div>
+          </fieldset>
+        )}
+
+        {result && (
+          <div className="border border-[#16a34a] bg-[#f0fdf4] px-3 py-2 text-[12px] text-[#166534]">
+            <strong>Importação concluída:</strong> {result.criados} criado(s) · {result.ignorados}{' '}
+            ignorado(s) · {result.total_linhas} linha(s) lidas.
           </div>
         )}
-      </div>
 
-      {/* Resultado do import real */}
-      {result && (
-        <div className="rounded-xl border border-[#232836] bg-[#151820] p-5 text-sm">
-          <p className="font-semibold text-white">Importação concluída</p>
-          <p className="mt-1 text-[#9ea6b8]">
-            <span className="font-mono tabular-nums text-white">{result.criados}</span> criado(s) ·{' '}
-            <span className="font-mono tabular-nums text-white">{result.ignorados}</span> ignorado(s) ·{' '}
-            <span className="font-mono tabular-nums text-white">{result.total_linhas}</span> linha(s)
-            lidas
-          </p>
-        </div>
-      )}
-
-      {/* Prévia */}
-      {preview && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-[#232836] bg-[#151820] p-5">
-            <p className="text-sm font-medium text-white">
-              Prévia: {preview.total_linhas} linha(s) · {preview.encoding} · delimitador{' '}
+        {preview && (
+          <div className="space-y-3">
+            <div className="border border-[#c5cbd3] bg-[#f5f6f7] px-3 py-2 text-[12px] text-[#222]">
+              Prévia: <strong>{preview.total_linhas}</strong> linha(s) · {preview.encoding} ·
+              delimitador{' '}
               <span className="font-mono">
                 {preview.delimitador === '\t' ? 'TAB' : preview.delimitador}
               </span>{' '}
-              · {preview.total_erros} erro(s)
-            </p>
-          </div>
-
-          {preview.erros.length > 0 && (
-            <div className="rounded-xl border border-red-900/60 bg-red-950/30 p-5">
-              <h3 className="mb-2 text-sm font-semibold text-red-200">
-                Erros encontrados (primeiros {preview.erros.length})
-              </h3>
-              <ul className="space-y-1.5 text-xs text-red-200/90">
-                {preview.erros.map((err, i) => (
-                  <li key={i}>
-                    Linha <span className="font-mono tabular-nums">{err.linha}</span> ·{' '}
-                    <span className="font-mono">{err.campo}</span>: {err.mensagem}
-                  </li>
-                ))}
-              </ul>
+              · <strong>{preview.total_erros}</strong> erro(s)
             </div>
-          )}
 
-          {preview.preview.length > 0 && (
-            <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#151820]">
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-[#232836] bg-[#11141b] text-xs font-medium text-[#929bad]">
-                      <th className="px-4 py-2.5">Nome</th>
-                      <th className="px-4 py-2.5">País</th>
-                      <th className="px-4 py-2.5">Pos</th>
-                      <th className="px-4 py-2.5 text-right">OVR</th>
-                      <th className="px-4 py-2.5 text-right">POT</th>
-                      <th className="px-4 py-2.5 text-right">Alt / Peso</th>
+            {preview.erros.length > 0 && (
+              <div className="border border-[#dc2626] bg-[#fef2f2] p-3 text-[12px] text-[#991b1b]">
+                <p className="mb-1.5 font-semibold">
+                  Erros encontrados (primeiros {preview.erros.length}):
+                </p>
+                <ul className="space-y-1">
+                  {preview.erros.map((err, i) => (
+                    <li key={i}>
+                      Linha <span className="font-mono tabular-nums">{err.linha}</span> ·{' '}
+                      <span className="font-mono">{err.campo}</span>: {err.mensagem}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {preview.preview.length > 0 && (
+              <div className="overflow-x-auto border border-[#adb5bd]">
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="bg-[#eceff2] text-[11px] font-semibold text-[#222]">
+                    <tr>
+                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">País</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">Pos</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">OVR</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">POT</th>
+                      <th className="border-b border-[#c8cdd3] px-2.5 py-1.5 text-right">Alt / Peso</th>
                     </tr>
                   </thead>
                   <tbody>
                     {preview.preview.map((row, idx) => (
-                      <tr key={idx} className="h-10 border-b border-[#1d222f] last:border-b-0">
-                        <td className="px-4 py-2 font-medium text-white">
+                      <tr key={idx} className={idx % 2 === 1 ? 'bg-[#f7f9fb]' : 'bg-white'}>
+                        <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1 font-medium">
                           {String(row.nome_completo ?? '')}
                         </td>
-                        <td className="px-4 py-2 text-xs text-[#9ea6b8]">
+                        <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1">
                           {String(row.nacionalidade_nome ?? '')}
                         </td>
-                        <td className="px-4 py-2 font-mono text-xs text-[#c5cbd6]">
+                        <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-center font-mono text-[11px]">
                           {formatPosition(Number(row.preferredposition1 ?? 0))}
                         </td>
-                        <td className="px-4 py-2 text-right font-mono text-xs font-semibold tabular-nums text-white">
+                        <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-right font-mono font-semibold tabular-nums">
                           {String(row.overallrating ?? '')}
                         </td>
-                        <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-[#16a34a]">
+                        <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-right font-mono tabular-nums text-[#005a9e]">
                           {String(row.potential ?? '')}
                         </td>
-                        <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-[#9ea6b8]">
+                        <td className="border-b border-[#e2e6ea] px-2.5 py-1 text-right font-mono text-[11px] tabular-nums">
                           {String(row.height ?? '')} cm · {String(row.weight ?? '')} kg
                         </td>
                       </tr>
@@ -232,10 +234,10 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
                   </tbody>
                 </table>
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -1,17 +1,18 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import { api, ApiError, type ValidationReport } from '../services/api';
 
 interface ValidationViewProps {
   projectId: string;
+  autoRunKey?: number;
   onNotify: (kind: 'success' | 'error', message: string) => void;
 }
 
-export function ValidationView({ projectId, onNotify }: ValidationViewProps) {
+export function ValidationView({ projectId, autoRunKey = 0, onNotify }: ValidationViewProps) {
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [running, setRunning] = useState(false);
 
-  const runValidation = async () => {
+  const runValidation = useCallback(async () => {
     setRunning(true);
     try {
       const res = await api.validateProject(projectId);
@@ -27,95 +28,91 @@ export function ValidationView({ projectId, onNotify }: ValidationViewProps) {
     } finally {
       setRunning(false);
     }
-  };
+  }, [projectId, onNotify]);
+
+  useEffect(() => {
+    if (autoRunKey > 0) {
+      runValidation();
+    }
+  }, [autoRunKey, runValidation]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-white">Validação de Integridade</h2>
-          <p className="mt-1 text-sm text-[#929bad]">
-            Confere IDs duplicados, limites de atributos, vínculos de elenco e nomes órfãos antes
-            de exportar para o jogo.
-          </p>
-        </div>
-
+    <div className="mx-auto w-full max-w-4xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
+      <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
+        <h2 className="text-[13px] font-semibold text-[#1a1f26]">Validação de Integridade</h2>
         <button
           type="button"
           onClick={runValidation}
           disabled={running}
-          className="whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#15803d] disabled:opacity-50"
+          className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
         >
           {running ? 'Verificando...' : 'Validar agora'}
         </button>
       </div>
 
-      {!report ? (
-        <div className="rounded-xl border border-[#232836] bg-[#151820] px-6 py-12 text-center">
-          <p className="text-sm font-medium text-white">Nenhuma verificação executada ainda</p>
-          <p className="mt-1 text-xs text-[#929bad]">
-            Clique em &ldquo;Validar agora&rdquo; para checar a saúde do projeto atual.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div
-            className={`flex items-start gap-3 rounded-xl border p-5 ${
-              report.ok
-                ? 'border-emerald-900/60 bg-emerald-950/30 text-emerald-100'
-                : 'border-red-900/60 bg-red-950/30 text-red-100'
-            }`}
-          >
-            {report.ok ? (
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#16a34a]" />
-            ) : (
-              <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#dc2626]" />
-            )}
-            <div>
-              <p className="text-sm font-semibold">
-                {report.ok
-                  ? 'Tudo certo! Nenhum erro crítico encontrado.'
-                  : `${report.erros.length} erro(s) crítico(s) encontrado(s).`}
-              </p>
-              <p className="mt-1 text-xs opacity-80">
-                {report.erros.length} erro(s) · {report.avisos.length} aviso(s)
-              </p>
-            </div>
+      <div className="space-y-4 bg-white p-4">
+        {!report ? (
+          <div className="border border-[#d0d5db] bg-[#f8f9fa] px-4 py-8 text-center text-[12px] text-[#495057]">
+            Clique em <strong>Validar agora</strong> para checar IDs duplicados, limites de atributos,
+            referências de elenco e nomes órfãos.
           </div>
-
-          {report.erros.length > 0 && (
-            <div className="rounded-xl border border-[#232836] bg-[#151820] p-5">
-              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-                <XCircle className="h-4 w-4 text-[#dc2626]" />
-                Erros críticos
-              </h3>
-              <ul className="space-y-2 text-xs text-[#e6e8ec]">
-                {report.erros.map((e, i) => (
-                  <li key={i} className="border-b border-[#1d222f] pb-2 last:border-b-0 last:pb-0">
-                    {e.mensagem}
-                  </li>
-                ))}
-              </ul>
+        ) : (
+          <>
+            <div
+              className={`flex items-center gap-2.5 border px-3.5 py-2.5 text-[12px] ${
+                report.ok
+                  ? 'border-[#16a34a] bg-[#f0fdf4] text-[#166534]'
+                  : 'border-[#dc2626] bg-[#fef2f2] text-[#991b1b]'
+              }`}
+            >
+              {report.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#16a34a]" />
+              ) : (
+                <XCircle className="h-4 w-4 shrink-0 text-[#dc2626]" />
+              )}
+              <span>
+                <strong>
+                  {report.ok
+                    ? 'Nenhum erro crítico encontrado.'
+                    : `${report.erros.length} erro(s) crítico(s) encontrado(s).`}
+                </strong>{' '}
+                · {report.avisos.length} aviso(s)
+              </span>
             </div>
-          )}
 
-          {report.avisos.length > 0 && (
-            <div className="rounded-xl border border-[#232836] bg-[#151820] p-5">
-              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-                <AlertTriangle className="h-4 w-4 text-[#d97706]" />
-                Avisos
-              </h3>
-              <ul className="space-y-2 text-xs text-[#c5cbd6]">
-                {report.avisos.map((a, i) => (
-                  <li key={i} className="border-b border-[#1d222f] pb-2 last:border-b-0 last:pb-0">
-                    {a.mensagem}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
+            {report.erros.length > 0 && (
+              <fieldset className="border border-[#dc2626]/60 px-3.5 pb-3 pt-2">
+                <legend className="px-1 text-[12px] font-semibold text-[#991b1b]">
+                  Erros críticos
+                </legend>
+                <ul className="space-y-1.5 text-[12px] text-[#1a1a1a]">
+                  {report.erros.map((e, i) => (
+                    <li key={i} className="border-b border-[#eceff2] pb-1.5 last:border-b-0 last:pb-0">
+                      {e.mensagem}
+                    </li>
+                  ))}
+                </ul>
+              </fieldset>
+            )}
+
+            {report.avisos.length > 0 && (
+              <fieldset className="border border-[#d97706]/60 px-3.5 pb-3 pt-2">
+                <legend className="flex items-center gap-1 px-1 text-[12px] font-semibold text-[#92400e]">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  Avisos
+                </legend>
+                <ul className="space-y-1.5 text-[12px] text-[#333]">
+                  {report.avisos.map((a, i) => (
+                    <li key={i} className="border-b border-[#eceff2] pb-1.5 last:border-b-0 last:pb-0">
+                      {a.mensagem}
+                    </li>
+                  ))}
+                </ul>
+              </fieldset>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

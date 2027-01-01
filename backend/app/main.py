@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.app.api.clubs import router as clubs_router
 from backend.app.api.imports import router as imports_router
 from backend.app.api.players import router as players_router
 
@@ -54,6 +55,7 @@ def health() -> dict[str, str]:
 
 app.include_router(players_router)
 app.include_router(imports_router)
+app.include_router(clubs_router)
 
 # No modo empacotado (.exe), o próprio FastAPI serve o build estático do React em /
 _dist_env = os.environ.get("FIFA14_DIST_DIR")

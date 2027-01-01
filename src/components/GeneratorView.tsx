@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   formatFoot,
   formatPosition,
@@ -15,15 +15,12 @@ interface GeneratorViewProps {
 
 export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorViewProps) {
   const [mode, setMode] = useState<'single' | 'batch'>('single');
-
-  // Modo único
   const [nation, setNation] = useState('Brasil');
   const [position, setPosition] = useState(25);
   const [age, setAge] = useState(18);
   const [nivel, setNivel] = useState<'promessa' | 'rotacao' | 'estrela'>('promessa');
   const [estilo, setEstilo] = useState('');
 
-  // Modo lote
   const [quantidade, setQuantidade] = useState(10);
   const [pctPromessa, setPctPromessa] = useState(40);
   const [pctRotacao, setPctRotacao] = useState(40);
@@ -48,11 +45,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
       } else {
         const res = await api.generateBatch(projectId, {
           quantidade,
-          distribuicao: {
-            promessa: pctPromessa,
-            rotacao: pctRotacao,
-            estrela: pctEstrela,
-          },
+          distribuicao: { promessa: pctPromessa, rotacao: pctRotacao, estrela: pctEstrela },
         });
         setPreviewList(res.jogadores);
       }
@@ -63,7 +56,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
     }
   };
 
-  const handleCommit = async () => {
+  const handleCommit = useCallback(async () => {
     if (previewList.length === 0) return;
     setCommitting(true);
     try {
@@ -76,30 +69,34 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
     } finally {
       setCommitting(false);
     }
-  };
+  }, [previewList, projectId, onNotify, onCommitted]);
+
+  useEffect(() => {
+    const onGlobalSave = (e: Event) => {
+      if (previewList.length > 0 && !committing) {
+        e.preventDefault();
+        handleCommit();
+      }
+    };
+    window.addEventListener('fifa14:save', onGlobalSave);
+    return () => window.removeEventListener('fifa14:save', onGlobalSave);
+  }, [previewList.length, committing, handleCommit]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-white">Gerar Jogadores</h2>
-          <p className="mt-1 text-sm text-[#929bad]">
-            Crie promessas ou lotes completos com atributos coerentes para a posição. Nada é salvo
-            antes de você revisar.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1 rounded-lg bg-[#151820] p-1 border border-[#232836]">
+    <div className="mx-auto w-full max-w-5xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
+        <h2 className="text-[13px] font-semibold text-[#1a1f26]">Gerador Procedural de Jogadores</h2>
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => {
               setMode('single');
               setPreviewList([]);
             }}
-            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`border px-3 py-0.5 text-[12px] ${
               mode === 'single'
-                ? 'bg-[#232938] text-white'
-                : 'text-[#929bad] hover:text-white'
+                ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74]'
+                : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
             }`}
           >
             Um jogador
@@ -110,10 +107,10 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
               setMode('batch');
               setPreviewList([]);
             }}
-            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`border px-3 py-0.5 text-[12px] ${
               mode === 'batch'
-                ? 'bg-[#232938] text-white'
-                : 'text-[#929bad] hover:text-white'
+                ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74]'
+                : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
             }`}
           >
             Vários em lote
@@ -121,202 +118,205 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
         </div>
       </div>
 
-      {/* Formulário */}
-      <div className="rounded-xl border border-[#232836] bg-[#151820] p-6">
-        {mode === 'single' ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            <label className="block text-xs text-[#929bad]">
-              Nacionalidade
-              <select
-                value={nation}
-                onChange={(e) => setNation(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
-              >
-                {NATION_OPTIONS.map((n) => (
-                  <option key={n.id} value={n.label}>
-                    {n.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+      <div className="space-y-4 bg-white p-4">
+        <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">Parâmetros</legend>
+          {mode === 'single' ? (
+            <div className="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <label className="block text-[11px] text-[#333]">
+                Nacionalidade
+                <select
+                  value={nation}
+                  onChange={(e) => setNation(e.target.value)}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
+                >
+                  {NATION_OPTIONS.map((n) => (
+                    <option key={n.id} value={n.label}>
+                      {n.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Posição
+                <select
+                  value={position}
+                  onChange={(e) => setPosition(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
+                >
+                  {POSITION_FULL_OPTIONS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Idade
+                <input
+                  type="number"
+                  min={15}
+                  max={40}
+                  value={age}
+                  onChange={(e) => setAge(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Nível
+                <select
+                  value={nivel}
+                  onChange={(e) => setNivel(e.target.value as 'promessa' | 'rotacao' | 'estrela')}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
+                >
+                  <option value="promessa">Promessa (60–72 / pot 78–90)</option>
+                  <option value="rotacao">Rotação (68–78 / pot 74–82)</option>
+                  <option value="estrela">Estrela (82–93 / pot 84–95)</option>
+                </select>
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Estilo opcional
+                <input
+                  type="text"
+                  value={estilo}
+                  onChange={(e) => setEstilo(e.target.value)}
+                  placeholder="ex: velocista"
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="mt-1 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <label className="block text-[11px] text-[#333]">
+                Quantidade
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={quantidade}
+                  onChange={(e) => setQuantidade(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Promessa (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={pctPromessa}
+                  onChange={(e) => setPctPromessa(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Rotação (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={pctRotacao}
+                  onChange={(e) => setPctRotacao(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Estrela (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={pctEstrela}
+                  onChange={(e) => setPctEstrela(Number(e.target.value))}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
+                />
+              </label>
+            </div>
+          )}
 
-            <label className="block text-xs text-[#929bad]">
-              Posição
-              <select
-                value={position}
-                onChange={(e) => setPosition(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
-              >
-                {POSITION_FULL_OPTIONS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block text-xs text-[#929bad]">
-              Idade
-              <input
-                type="number"
-                min={15}
-                max={40}
-                value={age}
-                onChange={(e) => setAge(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-
-            <label className="block text-xs text-[#929bad]">
-              Nível
-              <select
-                value={nivel}
-                onChange={(e) => setNivel(e.target.value as 'promessa' | 'rotacao' | 'estrela')}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
-              >
-                <option value="promessa">Promessa (60–72 / pot 78–90)</option>
-                <option value="rotacao">Rotação (68–78 / pot 74–82)</option>
-                <option value="estrela">Estrela (82–93 / pot 84–95)</option>
-              </select>
-            </label>
-
-            <label className="block text-xs text-[#929bad]">
-              Estilo opcional
-              <input
-                type="text"
-                value={estilo}
-                onChange={(e) => setEstilo(e.target.value)}
-                placeholder="ex: velocista, finalizador"
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white placeholder-[#687084] outline-none focus:border-[#16a34a]"
-              />
-            </label>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <label className="block text-xs text-[#929bad]">
-              Quantidade
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={quantidade}
-                onChange={(e) => setQuantidade(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-            <label className="block text-xs text-[#929bad]">
-              Peso Promessa (%)
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={pctPromessa}
-                onChange={(e) => setPctPromessa(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-            <label className="block text-xs text-[#929bad]">
-              Peso Rotação (%)
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={pctRotacao}
-                onChange={(e) => setPctRotacao(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-            <label className="block text-xs text-[#929bad]">
-              Peso Estrela (%)
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={pctEstrela}
-                onChange={(e) => setPctEstrela(Number(e.target.value))}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-          </div>
-        )}
-
-        <div className="mt-5 flex items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={handleGenerate}
-            disabled={generating}
-            className="whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#15803d] disabled:opacity-50"
-          >
-            {generating ? 'Gerando...' : 'Gerar prévia'}
-          </button>
-        </div>
-      </div>
-
-      {/* Prévia antes de salvar */}
-      {previewList.length > 0 && (
-        <div className="overflow-hidden rounded-xl border border-[#232836] bg-[#151820]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232836] px-5 py-4">
-            <p className="text-sm font-medium text-white">
-              Prévia ({previewList.length} jogador(es)) — ainda não salvo no projeto
-            </p>
+          <div className="mt-3 flex justify-end">
             <button
               type="button"
-              onClick={handleCommit}
-              disabled={committing}
-              className="whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#15803d] disabled:opacity-50"
+              onClick={handleGenerate}
+              disabled={generating}
+              className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
             >
-              {committing ? 'Salvando...' : 'Adicionar ao projeto'}
+              {generating ? 'Gerando...' : 'Gerar prévia'}
             </button>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-[#232836] bg-[#11141b] text-xs font-medium text-[#929bad]">
-                  <th className="px-4 py-2.5">Nome</th>
-                  <th className="px-4 py-2.5">País</th>
-                  <th className="px-4 py-2.5">Pos</th>
-                  <th className="px-4 py-2.5">Nível</th>
-                  <th className="px-4 py-2.5 text-right">Idade</th>
-                  <th className="px-4 py-2.5 text-right">OVR</th>
-                  <th className="px-4 py-2.5 text-right">POT</th>
-                  <th className="px-4 py-2.5 text-right">Alt / Peso</th>
-                  <th className="px-4 py-2.5 text-center">Pé</th>
-                </tr>
-              </thead>
-              <tbody>
-                {previewList.map((p, idx) => (
-                  <tr
-                    key={`${p.nome_completo}-${idx}`}
-                    className="h-10 border-b border-[#1d222f] last:border-b-0"
-                  >
-                    <td className="px-4 py-2 font-medium text-white">{p.nome_completo}</td>
-                    <td className="px-4 py-2 text-xs text-[#9ea6b8]">{p.nacionalidade_nome}</td>
-                    <td className="px-4 py-2 font-mono text-xs text-[#c5cbd6]">
-                      {formatPosition(p.preferredposition1)}
-                    </td>
-                    <td className="px-4 py-2 text-xs text-[#9ea6b8]">{p.nivel}</td>
-                    <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-[#c5cbd6]">
-                      {p.idade}
-                    </td>
-                    <td className="px-4 py-2 text-right font-mono text-xs font-semibold tabular-nums text-white">
-                      {p.overallrating}
-                    </td>
-                    <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-[#16a34a]">
-                      {p.potential}
-                    </td>
-                    <td className="px-4 py-2 text-right font-mono text-xs tabular-nums text-[#9ea6b8]">
-                      {p.height} cm · {p.weight} kg
-                    </td>
-                    <td className="px-4 py-2 text-center text-xs text-[#9ea6b8]">
-                      {formatFoot(p.preferredfoot)}
-                    </td>
+        </fieldset>
+
+        {previewList.length > 0 && (
+          <div className="border border-[#adb5bd]">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-[#f5f6f7] px-3 py-2">
+              <span className="text-[12px] font-semibold text-[#1a1a1a]">
+                Prévia ({previewList.length} jogador(es)) — ainda não salvo
+              </span>
+              <button
+                type="button"
+                onClick={handleCommit}
+                disabled={committing}
+                className="border border-[#005a9e] bg-[#0078d7] px-3.5 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+              >
+                {committing ? 'Salvando...' : 'Adicionar ao projeto'}
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[12px]">
+                <thead className="bg-[#eceff2] text-[11px] font-semibold text-[#222]">
+                  <tr>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">País</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">Pos</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nível</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">Idade</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">OVR</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">POT</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5 text-right">Alt / Peso</th>
+                    <th className="border-b border-[#c8cdd3] px-2 py-1.5 text-center">Pé</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {previewList.map((p, idx) => (
+                    <tr
+                      key={`${p.nome_completo}-${idx}`}
+                      className={idx % 2 === 1 ? 'bg-[#f7f9fb]' : 'bg-white'}
+                    >
+                      <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1 font-medium text-[#111]">
+                        {p.nome_completo}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1 text-[#333]">
+                        {p.nacionalidade_nome}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-center font-mono text-[11px]">
+                        {formatPosition(p.preferredposition1)}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1 text-[#333]">
+                        {p.nivel}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-right font-mono text-[11px] tabular-nums">
+                        {p.idade}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-right font-mono text-[12px] font-semibold tabular-nums">
+                        {p.overallrating}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2 py-1 text-right font-mono text-[12px] tabular-nums text-[#005a9e]">
+                        {p.potential}
+                      </td>
+                      <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1 text-right font-mono text-[11px] tabular-nums text-[#444]">
+                        {p.height} cm · {p.weight} kg
+                      </td>
+                      <td className="border-b border-[#e2e6ea] px-2 py-1 text-center text-[#333]">
+                        {formatFoot(p.preferredfoot)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

@@ -117,7 +117,41 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
             ),
         )
 
-    # 2. Times
+    # 2. Ligas (opcional — importado da tabela `leagues` do FIFA 14 quando presente)
+    from backend.app.services.clubs_service import ensure_club_tables
+
+    ensure_club_tables(conn)
+    try:
+        league_rows = read_table(db_path, meta_path, "leagues").get("rows", [])
+    except T3DBError:
+        league_rows = []
+    known_league_cols = {"leagueid", "leaguename", "leagueabbr", "countryid", "level"}
+    for lg in league_rows:
+        lid = _to_int(lg.get("leagueid"), -1)
+        if lid <= 0:
+            continue
+        cid = _to_int(lg.get("countryid"), 0)
+        nation_exists = (
+            cid > 0
+            and conn.execute("SELECT 1 FROM nations WHERE nationid = ?", (cid,)).fetchone() is not None
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO leagues
+                (leagueid, leaguename, leagueabbr, nationid, level, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                lid,
+                str(lg.get("leaguename") or f"Liga {lid}"),
+                lg.get("leagueabbr"),
+                cid if nation_exists else None,
+                max(1, min(10, _to_int(lg.get("level"), 1))),
+                _split_raw(lg, known_league_cols),
+            ),
+        )
+
+    # 3. Times
     try:
         teams = read_table(db_path, meta_path, "teams").get("rows", [])
     except T3DBError:
@@ -417,12 +451,28 @@ def list_players(
     where_clauses: list[str] = []
     params: list[Any] = []
 
-    if search.strip():
-        like = f"%{search.strip()}%"
-        where_clauses.append(
-            "(v.display_name LIKE ? OR v.nationality_name LIKE ? OR v.teams LIKE ? OR CAST(v.playerid AS TEXT) = ?)"
-        )
-        params.extend([like, like, like, search.strip()])
+    order_sql = "ORDER BY v.overallrating DESC, v.playerid ASC"
+    order_params: list[Any] = []
+
+    term = search.strip()
+    if term:
+        like = f"%{term}%"
+        if term.isdigit():
+            where_clauses.append(
+                "(CAST(v.playerid AS TEXT) LIKE ? OR v.display_name LIKE ? OR v.firstname LIKE ? OR v.lastname LIKE ? OR v.commonname LIKE ?)"
+            )
+            params.extend([f"{term}%", like, like, like, like])
+            order_sql = (
+                "ORDER BY CASE WHEN v.playerid = ? THEN 0 "
+                "WHEN CAST(v.playerid AS TEXT) LIKE ? THEN 1 ELSE 2 END, "
+                "v.overallrating DESC, v.playerid ASC"
+            )
+            order_params = [int(term), f"{term}%"]
+        else:
+            where_clauses.append(
+                "(v.display_name LIKE ? OR v.firstname LIKE ? OR v.lastname LIKE ? OR v.commonname LIKE ? OR v.nationality_name LIKE ? OR v.teams LIKE ? OR CAST(v.playerid AS TEXT) LIKE ?)"
+            )
+            params.extend([like, like, like, like, like, like, f"{term}%"])
 
     if position is not None:
         where_clauses.append("v.preferredposition1 = ?")
@@ -441,6 +491,7 @@ def list_players(
         params,
     ).fetchone()["total"]
 
+    attr_select_sql = ", ".join(f"p.{col}" for col in ATTRIBUTE_COLUMNS)
     offset = (page - 1) * page_size
     rows = conn.execute(
         f"""
@@ -457,13 +508,15 @@ def list_players(
             v.weight,
             v.preferredfoot,
             v.is_custom,
-            v.is_modified
+            v.is_modified,
+            {attr_select_sql}
         FROM vw_players_grid v
+        JOIN players p ON p.playerid = v.playerid
         {where_sql}
-        ORDER BY v.overallrating DESC, v.playerid ASC
+        {order_sql}
         LIMIT ? OFFSET ?
         """,
-        [*params, page_size, offset],
+        [*params, *order_params, page_size, offset],
     ).fetchall()
 
     items = [
@@ -481,6 +534,7 @@ def list_players(
             "pe_preferido": r["preferredfoot"],
             "is_custom": bool(r["is_custom"]),
             "is_modified": bool(r["is_modified"]),
+            **{col: r[col] for col in ATTRIBUTE_COLUMNS},
         }
         for r in rows
     ]

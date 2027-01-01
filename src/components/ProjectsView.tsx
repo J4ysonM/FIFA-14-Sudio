@@ -45,106 +45,127 @@ export function ProjectsView({
   };
 
   return (
-    <div className="space-y-8">
-      <section>
-        <h2 className="text-xl font-semibold text-white">Seus Projetos</h2>
-        <p className="mt-1 text-sm text-[#929bad]">
-          Cada projeto é uma cópia isolada do banco do FIFA 14. O seu jogo original nunca é alterado
-          enquanto você edita aqui.
-        </p>
+    <div className="mx-auto w-full max-w-4xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
+      <div className="border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2 text-[13px] font-semibold text-[#1a1f26]">
+        Gerenciador de Projetos — FIFA 14 Studio
+      </div>
 
-        {projects.length === 0 ? (
-          <div className="mt-5 rounded-xl border border-[#232836] bg-[#151820] px-6 py-10 text-center">
-            <p className="text-sm font-medium text-white">Nenhum projeto criado ainda</p>
-            <p className="mt-1 text-xs text-[#929bad]">
-              Use o formulário abaixo para importar uma cópia segura do seu FIFA 14.
+      <div className="space-y-4 bg-white p-4">
+        <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+            Projetos salvos
+          </legend>
+
+          {projects.length === 0 ? (
+            <p className="py-4 text-center text-[12px] text-[#555]">
+              Nenhum projeto criado ainda. Importe uma cópia segura do seu FIFA 14 abaixo.
             </p>
-          </div>
-        ) : (
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
-            {projects.map((p) => {
-              const isActive = p.id === activeProjectId;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onSelectProject(p.id)}
-                  className={`flex flex-col items-start rounded-xl border p-5 text-left transition-colors ${
-                    isActive
-                      ? 'border-[#16a34a] bg-[#16201a]'
-                      : 'border-[#232836] bg-[#151820] hover:border-[#343c52]'
-                  }`}
-                >
-                  <div className="flex w-full items-center justify-between gap-3">
-                    <span className="truncate text-base font-semibold text-white">{p.nome}</span>
-                    <FolderOpen className="h-4 w-4 shrink-0 text-[#929bad]" />
-                  </div>
-                  <p className="mt-1.5 text-xs text-[#929bad]">
-                    ID <span className="font-mono">{p.id}</span>
-                    {p.criado_em ? ` · ${p.criado_em}` : ''}
-                  </p>
-                  {p.fifa_path && (
-                    <p className="mt-2 w-full truncate font-mono text-xs text-[#6f788c]">
-                      {p.fifa_path}
-                    </p>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
+          ) : (
+            <div className="mt-1 overflow-x-auto border border-[#adb5bd]">
+              <table className="w-full border-collapse text-left text-[12px]">
+                <thead className="bg-[#eceff2] text-[11px] font-semibold text-[#222]">
+                  <tr>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">ID</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Banco original</th>
+                    <th className="w-24 border-b border-[#c8cdd3] px-2 py-1.5 text-center">Abrir</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {projects.map((p, idx) => {
+                    const isActive = p.id === activeProjectId;
+                    return (
+                      <tr
+                        key={p.id}
+                        className={
+                          isActive
+                            ? 'bg-[#cce4f7]'
+                            : idx % 2 === 1
+                              ? 'bg-[#f7f9fb] hover:bg-[#e5f1fb]'
+                              : 'bg-white hover:bg-[#e5f1fb]'
+                        }
+                      >
+                        <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1.5 font-medium text-[#111]">
+                          {p.nome}
+                        </td>
+                        <td className="border-b border-r border-[#e2e6ea] px-2.5 py-1.5 font-mono text-[11px] text-[#444]">
+                          {p.id}
+                        </td>
+                        <td className="max-w-[260px] truncate border-b border-r border-[#e2e6ea] px-2.5 py-1.5 font-mono text-[11px] text-[#555]">
+                          {p.fifa_path || '-'}
+                        </td>
+                        <td className="border-b border-[#e2e6ea] px-2 py-1 text-center">
+                          <button
+                            type="button"
+                            onClick={() => onSelectProject(p.id)}
+                            className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2.5 py-0.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                          >
+                            <FolderOpen className="h-3 w-3" />
+                            Abrir
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </fieldset>
 
-      <section className="border-t border-[#1e2330] pt-7">
-        <h3 className="text-base font-semibold text-white">Criar novo projeto</h3>
-        <form
-          onSubmit={handleCreate}
-          className="mt-4 space-y-4 rounded-xl border border-[#232836] bg-[#151820] p-6"
-        >
-          <label className="block text-xs text-[#929bad]">
-            Nome do projeto
-            <input
-              type="text"
-              value={nome}
-              onChange={(e) => setNome(e.target.value)}
-              placeholder="ex: Brasileirão 2014 Atualizado"
-              className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white placeholder-[#687084] outline-none focus:border-[#16a34a]"
-            />
-          </label>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <label className="block text-xs text-[#929bad]">
-              Caminho do fifa_ng_db.db
+        <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+            Criar novo projeto (cópia isolada)
+          </legend>
+          <form onSubmit={handleCreate} className="mt-1 space-y-3">
+            <label className="block text-[11px] text-[#333]">
+              Nome do projeto
               <input
                 type="text"
-                value={fifaPath}
-                onChange={(e) => setFifaPath(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-xs text-white outline-none focus:border-[#16a34a]"
+                value={nome}
+                onChange={(e) => setNome(e.target.value)}
+                placeholder="ex: Brasileirão 2014 Atualizado"
+                className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] text-[#111] outline-none focus:border-[#0078d7]"
               />
             </label>
-            <label className="block text-xs text-[#929bad]">
-              Caminho do fifa_ng_db-meta.xml
-              <input
-                type="text"
-                value={metaPath}
-                onChange={(e) => setMetaPath(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-xs text-white outline-none focus:border-[#16a34a]"
-              />
-            </label>
-          </div>
 
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={creating}
-              className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#15803d] disabled:opacity-50"
-            >
-              <Plus className="h-4 w-4" />
-              {creating ? 'Importando jogadores...' : 'Criar projeto'}
-            </button>
-          </div>
-        </form>
-      </section>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="block text-[11px] text-[#333]">
+                Caminho do fifa_ng_db.db
+                <input
+                  type="text"
+                  value={fifaPath}
+                  onChange={(e) => setFifaPath(e.target.value)}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <label className="block text-[11px] text-[#333]">
+                Caminho do fifa_ng_db-meta.xml
+                <input
+                  type="text"
+                  value={metaPath}
+                  onChange={(e) => setMetaPath(e.target.value)}
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-[#555]">
+                O arquivo original do jogo nunca é modificado durante a edição.
+              </span>
+              <button
+                type="submit"
+                disabled={creating}
+                className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {creating ? 'Importando jogadores...' : 'Criar projeto'}
+              </button>
+            </div>
+          </form>
+        </fieldset>
+      </div>
     </div>
   );
 }

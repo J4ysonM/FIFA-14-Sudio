@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { ATTRIBUTE_GROUPS, POSITION_FULL_OPTIONS } from '../lib/fifa';
 import { api, ApiError } from '../services/api';
@@ -56,7 +56,7 @@ export function PlayerDrawer({
     setDraft((prev) => ({ ...prev, [key]: Number.isNaN(parsed) ? 0 : parsed }));
   };
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
     const patch: Record<string, number> = {};
     for (const [k, v] of Object.entries(draft)) {
       if (k === 'playerid' || k === 'is_custom' || k === 'is_modified') continue;
@@ -75,15 +75,22 @@ export function PlayerDrawer({
       onSaved(`Jogador ${playerName} atualizado com sucesso.`);
       onClose();
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError('Erro ao salvar alterações.');
-      }
+      setError(err instanceof ApiError ? err.message : 'Erro ao salvar alterações.');
     } finally {
       setSaving(false);
     }
-  };
+  }, [draft, original, playerId, playerName, projectId, onClose, onSaved]);
+
+  useEffect(() => {
+    const onGlobalSave = (e: Event) => {
+      if (!loading && !saving) {
+        e.preventDefault();
+        handleSave();
+      }
+    };
+    window.addEventListener('fifa14:save', onGlobalSave);
+    return () => window.removeEventListener('fifa14:save', onGlobalSave);
+  }, [loading, saving, handleSave]);
 
   const changedCount = Object.entries(draft).filter(
     ([k, v]) => k !== 'playerid' && k !== 'is_custom' && k !== 'is_modified' && original[k] !== v,
@@ -91,49 +98,51 @@ export function PlayerDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/60"
+      className="fixed inset-0 z-50 flex justify-end bg-black/25"
       role="dialog"
       aria-modal="true"
       aria-label={`Editar ${playerName}`}
     >
-      <div className="flex h-full w-full max-w-xl flex-col border-l border-[#232836] bg-[#13161e] text-[#e6e8ec]">
-        <div className="flex items-center justify-between border-b border-[#232836] px-6 py-4">
+      <div className="flex h-full w-full max-w-xl flex-col border-l border-[#7a8694] bg-[#f0f0f0] text-[#1a1a1a] shadow-xl">
+        <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-4 py-2.5">
           <div className="min-w-0">
-            <h2 className="truncate text-lg font-semibold text-white">{playerName}</h2>
-            <p className="mt-0.5 text-xs text-[#929bad]">
+            <h2 className="truncate text-[14px] font-semibold text-[#111]">{playerName}</h2>
+            <p className="text-[11px] text-[#555]">
               ID <span className="font-mono tabular-nums">{playerId}</span>
-              {changedCount > 0 ? ` · ${changedCount} alteração(ões) pendente(s)` : ''}
+              {changedCount > 0 ? ` · ${changedCount} campo(s) alterado(s)` : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar editor"
-            className="rounded-lg p-2 text-[#929bad] transition-colors hover:bg-[#1f2431] hover:text-white"
+            className="p-1.5 text-[#555] hover:bg-[#e81123] hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto p-3">
           {loading ? (
-            <div className="space-y-4">
+            <div className="space-y-3 bg-white p-4 border border-[#c5cbd3]">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="h-10 rounded-lg bg-[#1c202c]" />
+                <div key={i} className="h-7 bg-[#eceff2]" />
               ))}
             </div>
           ) : (
-            <div className="space-y-7">
+            <div className="space-y-3">
               {error && (
-                <div className="rounded-lg border border-red-900/60 bg-red-950/40 px-4 py-3 text-sm text-red-200">
+                <div className="border border-[#dc2626] bg-[#fef2f2] px-3 py-2 text-[12px] text-[#991b1b]">
                   {error}
                 </div>
               )}
 
-              <section>
-                <h3 className="mb-3 text-sm font-semibold text-white">Resumo e Físico</h3>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <label className="block text-xs text-[#929bad]">
+              <fieldset className="border border-[#b9c2cc] bg-white px-3.5 pb-3.5 pt-2">
+                <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+                  Dados Gerais e Físicos
+                </legend>
+                <div className="mt-1 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <label className="block text-[11px] text-[#333]">
                     Overall (1–99)
                     <input
                       type="number"
@@ -141,10 +150,10 @@ export function PlayerDrawer({
                       max={99}
                       value={draft.overallrating ?? ''}
                       onChange={(e) => setField('overallrating', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
                     />
                   </label>
-                  <label className="block text-xs text-[#929bad]">
+                  <label className="block text-[11px] text-[#333]">
                     Potencial (1–99)
                     <input
                       type="number"
@@ -152,15 +161,15 @@ export function PlayerDrawer({
                       max={99}
                       value={draft.potential ?? ''}
                       onChange={(e) => setField('potential', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
                     />
                   </label>
-                  <label className="block text-xs text-[#929bad]">
+                  <label className="block text-[11px] text-[#333]">
                     Posição
                     <select
                       value={draft.preferredposition1 ?? 0}
                       onChange={(e) => setField('preferredposition1', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-1.5 text-[12px] outline-none focus:border-[#0078d7]"
                     >
                       {POSITION_FULL_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -169,7 +178,7 @@ export function PlayerDrawer({
                       ))}
                     </select>
                   </label>
-                  <label className="block text-xs text-[#929bad]">
+                  <label className="block text-[11px] text-[#333]">
                     Altura (cm)
                     <input
                       type="number"
@@ -177,10 +186,10 @@ export function PlayerDrawer({
                       max={210}
                       value={draft.height ?? ''}
                       onChange={(e) => setField('height', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
                     />
                   </label>
-                  <label className="block text-xs text-[#929bad]">
+                  <label className="block text-[11px] text-[#333]">
                     Peso (kg)
                     <input
                       type="number"
@@ -188,29 +197,31 @@ export function PlayerDrawer({
                       max={120}
                       value={draft.weight ?? ''}
                       onChange={(e) => setField('weight', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7]"
                     />
                   </label>
-                  <label className="block text-xs text-[#929bad]">
+                  <label className="block text-[11px] text-[#333]">
                     Pé preferido
                     <select
                       value={draft.preferredfoot ?? 1}
                       onChange={(e) => setField('preferredfoot', e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-[#2a3040] bg-[#0f1115] px-3 py-2 text-sm text-white outline-none focus:border-[#16a34a]"
+                      className="mt-1 h-7 w-full border border-[#adadad] bg-white px-1.5 text-[12px] outline-none focus:border-[#0078d7]"
                     >
                       <option value={1}>Direito</option>
                       <option value={2}>Esquerdo</option>
                     </select>
                   </label>
                 </div>
-              </section>
+              </fieldset>
 
               {ATTRIBUTE_GROUPS.map((group) => (
-                <section key={group.title} className="border-t border-[#1e2330] pt-5">
-                  <h3 className="mb-3 text-sm font-semibold text-white">{group.title}</h3>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <fieldset key={group.title} className="border border-[#b9c2cc] bg-white px-3.5 pb-3.5 pt-2">
+                  <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+                    {group.title}
+                  </legend>
+                  <div className="mt-1 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     {group.fields.map((field) => (
-                      <label key={field.key} className="block text-xs text-[#929bad]">
+                      <label key={field.key} className="block text-[11px] text-[#333]">
                         {field.label}
                         <input
                           type="number"
@@ -218,26 +229,26 @@ export function PlayerDrawer({
                           max={99}
                           value={draft[field.key] ?? ''}
                           onChange={(e) => setField(field.key, e.target.value)}
-                          className={`mt-1.5 w-full rounded-lg border bg-[#0f1115] px-3 py-2 font-mono text-sm tabular-nums text-white outline-none focus:border-[#16a34a] ${
+                          className={`mt-1 h-7 w-full border px-2 font-mono text-[12px] tabular-nums outline-none focus:border-[#0078d7] ${
                             original[field.key] !== draft[field.key]
-                              ? 'border-[#d97706]'
-                              : 'border-[#2a3040]'
+                              ? 'border-[#d97706] bg-[#fffbeb]'
+                              : 'border-[#adadad] bg-white'
                           }`}
                         />
                       </label>
                     ))}
                   </div>
-                </section>
+                </fieldset>
               ))}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-3 border-t border-[#232836] px-6 py-4">
+        <div className="flex items-center justify-end gap-2 border-t border-[#c5cbd3] bg-[#f0f0f0] px-4 py-2.5">
           <button
             type="button"
             onClick={onClose}
-            className="whitespace-nowrap shrink-0 rounded-lg border border-[#2a3040] px-4 py-2 text-sm font-medium text-[#c5cbd6] transition-colors hover:bg-[#1e2330] hover:text-white"
+            className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[12px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
           >
             Cancelar
           </button>
@@ -245,9 +256,9 @@ export function PlayerDrawer({
             type="button"
             onClick={handleSave}
             disabled={loading || saving}
-            className="whitespace-nowrap shrink-0 rounded-lg bg-[#16a34a] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#15803d] disabled:cursor-not-allowed disabled:opacity-50"
+            className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
           >
-            {saving ? 'Salvando...' : 'Salvar alterações'}
+            {saving ? 'Salvando...' : 'Salvar'}
           </button>
         </div>
       </div>
