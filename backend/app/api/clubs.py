@@ -13,8 +13,10 @@ from backend.app.api.players import PROJECTS_DIR, SAFE_PROJECT_ID, get_project_d
 from backend.app.services.clubs_service import (
     KIT_TYPES,
     ClubServiceError,
+    clear_club_extra_asset,
     clear_club_logo,
     clear_kit_image,
+    clear_league_logo,
     create_club,
     create_league,
     delete_club,
@@ -23,8 +25,12 @@ from backend.app.services.clubs_service import (
     list_clubs,
     list_leagues,
     list_nations,
+    set_club_extra_asset,
     set_club_logo,
     set_kit_image,
+    set_league_logo,
+    swap_league_ids,
+    tune_league_overall,
     update_club,
     update_league,
     upsert_kit,
@@ -117,7 +123,7 @@ def api_list_leagues(
     search: str = Query(""),
     conn: sqlite3.Connection = Depends(get_project_db),
 ) -> list[dict[str, Any]]:
-    return list_leagues(conn, search=search)
+    return list_leagues(conn, search=search, project_id=project_id)
 
 
 @router.post("/leagues", status_code=201)
@@ -132,6 +138,100 @@ def api_create_league(
         return _handle_err(exc)
 
 
+@router.post("/leagues/swap-ids")
+def api_swap_league_ids(
+    project_id: str,
+    payload: dict[str, Any],
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    try:
+        a = int(payload.get("league_id_a", 0))
+        b = int(payload.get("league_id_b", 0))
+        return swap_league_ids(conn, a, b)
+    except (TypeError, ValueError):
+        return _handle_err(ClubServiceError("leagueid", "IDs de liga inválidos."))
+    except ClubServiceError as exc:
+        return _handle_err(exc)
+
+
+@router.post("/leagues/{leagueid}/tune-overall")
+def api_tune_league_overall(
+    project_id: str,
+    leagueid: int,
+    payload: dict[str, Any],
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    try:
+        delta = int(payload.get("delta", 0))
+        return tune_league_overall(conn, leagueid, delta)
+    except (TypeError, ValueError):
+        return _handle_err(ClubServiceError("delta", "Valor inválido."))
+    except ClubServiceError as exc:
+        return _handle_err(exc)
+
+
+@router.post("/leagues/{leagueid}/logo/{slot}")
+async def api_upload_league_logo(
+    project_id: str,
+    leagueid: int,
+    slot: str,
+    file: UploadFile = File(...),
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("main", "banner"):
+        return _handle_err(ClubServiceError("slot", "Slot inválido (use main ou banner)."))
+    try:
+        filename, _target = await _save_uploaded_image(
+            project_id, "leagues", f"league_{leagueid}_{slot}", file
+        )
+        return set_league_logo(conn, project_id, leagueid, slot, filename)
+    except ClubServiceError as exc:
+        return _handle_err(exc)
+
+
+@router.get("/leagues/{leagueid}/logo/{slot}")
+def api_get_league_logo(
+    project_id: str,
+    leagueid: int,
+    slot: str,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("main", "banner"):
+        raise HTTPException(status_code=404, detail=[{"campo": "slot", "mensagem": "Slot inválido."}])
+    row = conn.execute("SELECT raw_json FROM leagues WHERE leagueid = ?", (leagueid,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=[{"campo": "leagueid", "mensagem": "Liga não encontrada."}])
+    import json as _json
+
+    try:
+        raw_obj = _json.loads(row["raw_json"] or "{}")
+    except _json.JSONDecodeError:
+        raw_obj = {}
+    key = "logo_256_file" if slot == "main" else "logo_banner_file"
+    fname = raw_obj.get(key)
+    if not fname:
+        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Logo não encontrado."}])
+    target = _safe_asset_path(project_id, "leagues", str(fname))
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Arquivo ausente."}])
+    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/leagues/{leagueid}/logo/{slot}")
+def api_delete_league_logo(
+    project_id: str,
+    leagueid: int,
+    slot: str,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("main", "banner"):
+        return _handle_err(ClubServiceError("slot", "Slot inválido."))
+    old = clear_league_logo(conn, leagueid, slot)
+    if old:
+        _safe_asset_path(project_id, "leagues", str(old)).unlink(missing_ok=True)
+    return {"deleted": True}
+
+
 @router.patch("/leagues/{leagueid}")
 def api_update_league(
     project_id: str,
@@ -140,7 +240,7 @@ def api_update_league(
     conn: sqlite3.Connection = Depends(get_project_db),
 ):
     try:
-        return update_league(conn, leagueid, payload)
+        return update_league(conn, leagueid, payload, project_id=project_id)
     except ClubServiceError as exc:
         return _handle_err(exc)
 
@@ -352,4 +452,64 @@ def api_delete_club_logo(
     old = clear_club_logo(conn, teamid)
     if old:
         _safe_asset_path(project_id, "logos", old).unlink(missing_ok=True)
+    return {"deleted": True}
+
+
+@router.post("/clubs/{teamid}/asset/{slot}")
+async def api_upload_club_extra_asset(
+    project_id: str,
+    teamid: int,
+    slot: str,
+    file: UploadFile = File(...),
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("adboard", "flag"):
+        return _handle_err(ClubServiceError("slot", "Slot inválido (use adboard ou flag)."))
+    try:
+        filename, _target = await _save_uploaded_image(project_id, "clubs", f"{slot}_{teamid}", file)
+        return set_club_extra_asset(conn, project_id, teamid, slot, filename)
+    except ClubServiceError as exc:
+        return _handle_err(exc)
+
+
+@router.get("/clubs/{teamid}/asset/{slot}")
+def api_get_club_extra_asset(
+    project_id: str,
+    teamid: int,
+    slot: str,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("adboard", "flag"):
+        raise HTTPException(status_code=404, detail=[{"campo": "slot", "mensagem": "Slot inválido."}])
+    row = conn.execute("SELECT raw_json FROM teams WHERE teamid = ?", (teamid,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=[{"campo": "teamid", "mensagem": "Clube não encontrado."}])
+    import json as _json
+
+    try:
+        raw_obj = _json.loads(row["raw_json"] or "{}")
+    except _json.JSONDecodeError:
+        raw_obj = {}
+    key = "adboard_file" if slot == "adboard" else "flag_file"
+    fname = raw_obj.get(key)
+    if not fname:
+        raise HTTPException(status_code=404, detail=[{"campo": "asset", "mensagem": "Imagem não encontrada."}])
+    target = _safe_asset_path(project_id, "clubs", str(fname))
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=[{"campo": "asset", "mensagem": "Arquivo ausente."}])
+    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/clubs/{teamid}/asset/{slot}")
+def api_delete_club_extra_asset(
+    project_id: str,
+    teamid: int,
+    slot: str,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if slot not in ("adboard", "flag"):
+        return _handle_err(ClubServiceError("slot", "Slot inválido."))
+    old = clear_club_extra_asset(conn, teamid, slot)
+    if old:
+        _safe_asset_path(project_id, "clubs", str(old)).unlink(missing_ok=True)
     return {"deleted": True}

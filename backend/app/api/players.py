@@ -9,11 +9,12 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Generator
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.db.init_db import get_connection, init_project_db
+from backend.app.services.history_service import record_undo
 from backend.app.services.t3db_bridge import T3DBError, read_table
 from backend.app.services.validator import (
     ATTRIBUTE_COLUMNS,
@@ -57,9 +58,13 @@ def _resolve_project_db(project_id: str) -> Path:
 
 
 def get_project_db(project_id: str) -> Generator[sqlite3.Connection, None, None]:
-    """Dependency injection: abre uma conexão SQLite isolada por request e fecha ao final."""
+    """Dependency injection: abre uma conexão SQLite isolada e thread-safe por request."""
     db_path = _resolve_project_db(project_id)
-    conn = get_connection(db_path)
+    conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     try:
         yield conn
     finally:
@@ -78,6 +83,84 @@ def _split_raw(row: dict[str, Any], known_cols: set[str]) -> str:
     return json.dumps(extra, ensure_ascii=False)
 
 
+def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    raw_str = data.get("raw_json", "{}")
+    try:
+        raw_obj = json.loads(raw_str) if isinstance(raw_str, str) else (raw_str or {})
+    except json.JSONDecodeError:
+        raw_obj = {}
+    data["raw_json"] = raw_obj
+
+    name_ids = [
+        int(data.get("firstnameid") or 0),
+        int(data.get("lastnameid") or 0),
+        int(data.get("commonnameid") or 0),
+        int(data.get("playerjerseynameid") or 0),
+    ]
+    non_zero = [n for n in set(name_ids) if n > 0]
+    name_map: dict[int, str] = {}
+    if non_zero:
+        q = f"SELECT nameid, name FROM playernames WHERE nameid IN ({','.join(['?'] * len(non_zero))})"
+        for nr in conn.execute(q, non_zero).fetchall():
+            name_map[int(nr["nameid"])] = str(nr["name"] or "")
+
+    data["firstname"] = name_map.get(name_ids[0], "")
+    data["lastname"] = name_map.get(name_ids[1], "")
+    data["commonname"] = name_map.get(name_ids[2], "")
+    data["playerjerseyname"] = name_map.get(name_ids[3], "")
+
+    nat_row = conn.execute(
+        "SELECT nationname FROM nations WHERE nationid = ?", (data.get("nationality"),)
+    ).fetchone()
+    data["nation_name"] = str(nat_row["nationname"]) if nat_row else ""
+
+    team_row = conn.execute(
+        """
+        SELECT tpl.teamid, tpl.jerseynumber, tpl.position, tpl.is_captain, t.teamname
+        FROM teamplayerlinks tpl
+        JOIN teams t ON t.teamid = tpl.teamid
+        WHERE tpl.playerid = ?
+        ORDER BY tpl.artificialkey ASC
+        LIMIT 1
+        """,
+        (data["playerid"],),
+    ).fetchone()
+    if team_row is not None:
+        tid = int(team_row["teamid"])
+        has_logo = False
+        try:
+            lr = conn.execute("SELECT logo_path, updated_at FROM team_assets WHERE teamid = ?", (tid,)).fetchone()
+            if lr and lr["logo_path"]:
+                has_logo = True
+                logo_url = f"/api/projects/{project_id}/clubs/{tid}/logo?v={lr['updated_at']}"
+            else:
+                logo_url = None
+        except sqlite3.OperationalError:
+            logo_url = None
+        data["team"] = {
+            "teamid": tid,
+            "teamname": str(team_row["teamname"]),
+            "jerseynumber": int(team_row["jerseynumber"]),
+            "position": int(team_row["position"]),
+            "is_captain": bool(team_row["is_captain"]),
+            "has_logo": has_logo,
+            "logo_url": logo_url,
+        }
+    else:
+        data["team"] = None
+
+    face_file = raw_obj.get("face_file")
+    face_v = str(raw_obj.get("face_updated_at") or "1")
+    data["has_face"] = bool(face_file)
+    data["face_url"] = (
+        f"/api/projects/{project_id}/players/{data['playerid']}/face?v={face_v}"
+        if face_file
+        else None
+    )
+    return data
+
+
 def _format_player_detail(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     raw_str = data.get("raw_json", "{}")
@@ -86,6 +169,27 @@ def _format_player_detail(row: sqlite3.Row) -> dict[str, Any]:
     except json.JSONDecodeError:
         data["raw_json"] = {}
     return data
+
+
+def _upsert_player_name(conn: sqlite3.Connection, current_id: int, new_text: str) -> int:
+    clean = new_text.strip()
+    if not clean:
+        return 0
+    existing = conn.execute(
+        "SELECT nameid FROM playernames WHERE name = ? LIMIT 1", (clean,)
+    ).fetchone()
+    if existing is not None:
+        return int(existing["nameid"])
+    row = conn.execute("SELECT next_custom_nameid FROM project_meta WHERE id = 1").fetchone()
+    nid = max(50000, int(row["next_custom_nameid"]) if row else 50000)
+    while conn.execute("SELECT 1 FROM playernames WHERE nameid = ?", (nid,)).fetchone():
+        nid += 1
+    conn.execute(
+        "INSERT INTO playernames (nameid, name, commentaryid, source_table) VALUES (?, ?, 900000, 'editedplayernames')",
+        (nid, clean),
+    )
+    conn.execute("UPDATE project_meta SET next_custom_nameid = ? WHERE id = 1", (nid + 1,))
+    return nid
 
 
 def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) -> int:
@@ -125,12 +229,12 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
         league_rows = read_table(db_path, meta_path, "leagues").get("rows", [])
     except T3DBError:
         league_rows = []
-    known_league_cols = {"leagueid", "leaguename", "leagueabbr", "countryid", "level"}
+    known_league_cols = {"leagueid", "leaguename", "leagueabbr", "countryid", "nationid", "level"}
     for lg in league_rows:
         lid = _to_int(lg.get("leagueid"), -1)
         if lid <= 0:
             continue
-        cid = _to_int(lg.get("countryid"), 0)
+        cid = _to_int(lg.get("countryid") or lg.get("nationid"), 0)
         nation_exists = (
             cid > 0
             and conn.execute("SELECT 1 FROM nations WHERE nationid = ?", (cid,)).fetchone() is not None
@@ -181,6 +285,7 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
             )
         dom = max(1, min(20, _to_int(t.get("domesticprestige"), 1)))
         intl = max(1, min(20, _to_int(t.get("internationalprestige"), 1)))
+        raw_lid = _to_int(t.get("leagueid"), 0)
         conn.execute(
             """
             INSERT OR REPLACE INTO teams (
@@ -192,7 +297,7 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
                 tid,
                 str(t.get("teamname") or f"Time {tid}"),
                 t.get("teamnameabbr"),
-                t.get("leagueid"),
+                raw_lid if raw_lid > 0 else None,
                 nat_id if nat_id > 0 else None,
                 t.get("assetid"),
                 t.get("homestadium"),
@@ -201,6 +306,28 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
                 intl,
                 _split_raw(t, known_team_cols),
             ),
+        )
+
+    # 3b. Vínculos Liga <-> Time (no FIFA 14 real, `teams` não guarda `leagueid`)
+    try:
+        league_links = read_table(db_path, meta_path, "leagueteamlinks").get("rows", [])
+    except T3DBError:
+        league_links = []
+    for ltl in league_links:
+        tid = _to_int(ltl.get("teamid"), -1)
+        lid = _to_int(ltl.get("leagueid"), -1)
+        if tid <= 0 or lid <= 0:
+            continue
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO leagues (leagueid, leaguename, leagueabbr, nationid, level)
+            VALUES (?, ?, ?, NULL, 1)
+            """,
+            (lid, f"Liga {lid}", f"L{lid}"),
+        )
+        conn.execute(
+            "UPDATE teams SET leagueid = ? WHERE teamid = ? AND (leagueid IS NULL OR leagueid = 0)",
+            (lid, tid),
         )
 
     # 3. Dicionários de nomes (playernames, dcplayernames, editedplayernames)
@@ -437,6 +564,22 @@ def create_project(body: CreateProjectRequest) -> dict[str, Any]:
     }
 
 
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str) -> dict[str, Any]:
+    """Remove apenas o projeto SQLite isolado e seus assets (nunca altera o FIFA 14 original)."""
+    import shutil
+
+    db_path = _resolve_project_db(project_id)
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(f"{db_path}{suffix}")
+        if target.exists():
+            target.unlink(missing_ok=True)
+    assets_dir = PROJECTS_DIR / f"{project_id}_assets"
+    if assets_dir.is_dir():
+        shutil.rmtree(assets_dir, ignore_errors=True)
+    return {"deleted": True, "id": project_id}
+
+
 @router.get("/projects/{project_id}/players")
 def list_players(
     project_id: str,
@@ -504,6 +647,13 @@ def list_players(
             v.nationality_name,
             v.nationality,
             v.teams,
+            (
+                SELECT tpl.teamid
+                FROM teamplayerlinks tpl
+                WHERE tpl.playerid = v.playerid
+                ORDER BY tpl.artificialkey ASC
+                LIMIT 1
+            ) AS primary_teamid,
             v.height,
             v.weight,
             v.preferredfoot,
@@ -528,6 +678,7 @@ def list_players(
             "posicao": r["preferredposition1"],
             "nacionalidade": r["nationality_name"] or str(r["nationality"]),
             "time_principal": (r["teams"].split(", ")[0] if r["teams"] else None),
+            "teamid_principal": r["primary_teamid"],
             "times": r["teams"],
             "altura": r["height"],
             "peso": r["weight"],
@@ -553,14 +704,14 @@ def get_player(
     playerid: int,
     conn: sqlite3.Connection = Depends(get_project_db),
 ) -> dict[str, Any]:
-    """Retorna todos os campos editáveis do jogador + `raw_json` decodificado."""
+    """Retorna todos os campos editáveis do jogador + nomes, clube, face e `raw_json`."""
     row = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
     if row is None:
         raise HTTPException(
             status_code=404,
             detail=[{"campo": "playerid", "mensagem": f"Jogador {playerid} não encontrado."}],
         )
-    return _format_player_detail(row)
+    return _enrich_player_detail(conn, project_id, row)
 
 
 @router.patch("/projects/{project_id}/players/{playerid}")
@@ -570,25 +721,115 @@ def update_player(
     payload: dict[str, Any],
     conn: sqlite3.Connection = Depends(get_project_db),
 ):
-    """Atualiza parcialmente um jogador validando colunas permitidas e limites."""
-    existing = conn.execute("SELECT playerid FROM players WHERE playerid = ?", (playerid,)).fetchone()
+    """Atualiza parcialmente um jogador validando colunas permitidas, nomes e metadados CM14."""
+    existing = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
     if existing is None:
         raise HTTPException(
             status_code=404,
             detail=[{"campo": "playerid", "mensagem": f"Jogador {playerid} não encontrado."}],
         )
 
-    errors = validate_player_patch(payload)
-    if errors:
-        return JSONResponse(status_code=422, content={"detail": errors})
+    existing_dict = dict(existing)
+    numeric_payload = {k: v for k, v in payload.items() if k in EDITABLE_PLAYER_COLUMNS}
+    if numeric_payload:
+        errors = validate_player_patch(numeric_payload)
+        if errors:
+            return JSONResponse(status_code=422, content={"detail": errors})
 
-    # Segurança dupla: garante apenas nomes de colunas pertencentes à allowlist
-    fields = [k for k in payload.keys() if k in EDITABLE_PLAYER_COLUMNS]
-    set_clause = ", ".join(f"{col} = ?" for col in fields) + ", is_modified = 1"
-    values = [payload[col] for col in fields] + [playerid]
+    set_parts: list[str] = []
+    values: list[Any] = []
+    before_snapshot: dict[str, Any] = {"is_modified": int(existing_dict["is_modified"])}
+    changed_labels: list[str] = []
 
-    conn.execute(f"UPDATE players SET {set_clause} WHERE playerid = ?", values)
+    for col, val in numeric_payload.items():
+        before_snapshot[col] = existing_dict[col]
+        set_parts.append(f"{col} = ?")
+        values.append(val)
+        changed_labels.append(f"{col}={val}")
+
+    # Nomes (firstname, lastname, commonname, playerjerseyname)
+    name_map = {
+        "firstname": "firstnameid",
+        "lastname": "lastnameid",
+        "commonname": "commonnameid",
+        "playerjerseyname": "playerjerseynameid",
+    }
+    for text_field, id_col in name_map.items():
+        if text_field in payload:
+            new_nid = _upsert_player_name(conn, int(existing_dict.get(id_col) or 0), str(payload[text_field] or ""))
+            before_snapshot[id_col] = existing_dict[id_col]
+            set_parts.append(f"{id_col} = ?")
+            values.append(new_nid)
+            changed_labels.append(text_field)
+
+    # Metadados CM14 em raw_json (aparência, chuteiras, acessórios, empréstimo, data de chegada)
+    if "raw_meta" in payload and isinstance(payload["raw_meta"], dict):
+        try:
+            raw_obj = json.loads(existing_dict.get("raw_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            raw_obj = {}
+        allowed_raw_keys = {
+            "playerjointeamdate",
+            "isloaned",
+            "bodytypecode",
+            "jerseysleevelengthcode",
+            "jerseystylecode",
+            "jerseyfit",
+            "socksstylecode",
+            "winteraccessories",
+            "gkglovetypecode",
+            "gkpants",
+            "accessorycode1",
+            "accessorycolourcode1",
+            "accessorycode2",
+            "accessorycolourcode2",
+            "accessorycode3",
+            "accessorycolourcode3",
+            "accessorycode4",
+            "accessorycolourcode4",
+            "shoetypecode",
+            "shoedesigncode",
+            "shoecolorcode1",
+            "shoecolorcode2",
+            "haircolorcode",
+            "skintonecode",
+            "eyecolorcode",
+            "facialhairtypecode",
+            "facialhaircolorcode",
+        }
+        raw_changed = False
+        for k, v in payload["raw_meta"].items():
+            if k in allowed_raw_keys:
+                raw_obj[k] = v
+                raw_changed = True
+        if raw_changed:
+            before_snapshot["raw_json"] = existing_dict.get("raw_json") or "{}"
+            set_parts.append("raw_json = ?")
+            values.append(json.dumps(raw_obj, ensure_ascii=False))
+            changed_labels.append("visual/info")
+
+    if not set_parts:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": [{"campo": "body", "mensagem": "Nenhum campo válido enviado para atualização."}]},
+        )
+
+    set_sql = ", ".join(set_parts) + ", is_modified = 1"
+    values.append(playerid)
+    conn.execute(f"UPDATE players SET {set_sql} WHERE playerid = ?", values)
     conn.execute("UPDATE project_meta SET updated_at = datetime('now') WHERE id = 1")
+    diff_label = ", ".join(changed_labels[:4])
+    if len(changed_labels) > 4:
+        diff_label += f" (+{len(changed_labels) - 4})"
+    summary = f"Jogador ID {playerid} editado ({diff_label})"
+    record_undo(
+        conn,
+        "player_update",
+        "player",
+        playerid,
+        summary,
+        {"playerid": playerid, "before": before_snapshot},
+    )
     conn.execute(
         """
         INSERT INTO audit_log (action, entity_type, entity_id, message, details_json)
@@ -596,14 +837,110 @@ def update_player(
         """,
         (
             playerid,
-            f"Jogador {playerid} atualizado ({', '.join(fields)}).",
+            f"Jogador {playerid} atualizado ({', '.join(changed_labels)}).",
             json.dumps({"alteracoes": payload}, ensure_ascii=False),
         ),
     )
     conn.commit()
 
     updated = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
-    return _format_player_detail(updated)
+    return _enrich_player_detail(conn, project_id, updated)
+
+
+@router.post("/projects/{project_id}/players/{playerid}/face")
+async def upload_player_face(
+    project_id: str,
+    playerid: int,
+    file: UploadFile = File(...),
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if not SAFE_PROJECT_ID.match(project_id):
+        raise HTTPException(status_code=422, detail=[{"campo": "project_id", "mensagem": "Projeto inválido."}])
+    row = conn.execute("SELECT raw_json FROM players WHERE playerid = ?", (playerid,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=[{"campo": "playerid", "mensagem": "Jogador não encontrado."}])
+    data = await file.read()
+    if not data or len(data) > 5 * 1024 * 1024:
+        return JSONResponse(status_code=422, content={"detail": [{"campo": "file", "mensagem": "Envie uma imagem válida de até 5 MB."}]})
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = ".png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext = ".jpg"
+    elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ext = ".webp"
+    else:
+        return JSONResponse(status_code=422, content={"detail": [{"campo": "file", "mensagem": "Formato inválido (use PNG, JPG ou WEBP)."}]})
+
+    folder = (PROJECTS_DIR / f"{project_id}_assets" / "faces").resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    for old_ext in (".png", ".jpg", ".webp"):
+        (folder / f"player_{playerid}{old_ext}").unlink(missing_ok=True)
+    filename = f"player_{playerid}{ext}"
+    (folder / filename).write_bytes(data)
+
+    import time as _time
+
+    try:
+        raw_obj = json.loads(row["raw_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        raw_obj = {}
+    stamp = int(_time.time())
+    raw_obj["face_file"] = filename
+    raw_obj["face_updated_at"] = stamp
+    conn.execute("UPDATE players SET raw_json = ?, is_modified = 1 WHERE playerid = ?", (json.dumps(raw_obj, ensure_ascii=False), playerid))
+    conn.commit()
+    return {"has_face": True, "face_url": f"/api/projects/{project_id}/players/{playerid}/face?v={stamp}"}
+
+
+@router.get("/projects/{project_id}/players/{playerid}/face")
+def get_player_face(
+    project_id: str,
+    playerid: int,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if not SAFE_PROJECT_ID.match(project_id):
+        raise HTTPException(status_code=422, detail=[{"campo": "project_id", "mensagem": "Projeto inválido."}])
+    row = conn.execute("SELECT raw_json FROM players WHERE playerid = ?", (playerid,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail=[{"campo": "playerid", "mensagem": "Jogador não encontrado."}])
+    try:
+        raw_obj = json.loads(row["raw_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        raw_obj = {}
+    fname = raw_obj.get("face_file")
+    if not fname:
+        raise HTTPException(status_code=404, detail=[{"campo": "face", "mensagem": "Foto não encontrada."}])
+    root = (PROJECTS_DIR / f"{project_id}_assets").resolve()
+    target = (root / "faces" / Path(str(fname)).name).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(status_code=404, detail=[{"campo": "face", "mensagem": "Arquivo ausente."}])
+    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/projects/{project_id}/players/{playerid}/face")
+def delete_player_face(
+    project_id: str,
+    playerid: int,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if not SAFE_PROJECT_ID.match(project_id):
+        raise HTTPException(status_code=422, detail=[{"campo": "project_id", "mensagem": "Projeto inválido."}])
+    row = conn.execute("SELECT raw_json FROM players WHERE playerid = ?", (playerid,)).fetchone()
+    if row is None:
+        return {"deleted": True}
+    try:
+        raw_obj = json.loads(row["raw_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        raw_obj = {}
+    fname = raw_obj.pop("face_file", None)
+    conn.execute("UPDATE players SET raw_json = ? WHERE playerid = ?", (json.dumps(raw_obj, ensure_ascii=False), playerid))
+    conn.commit()
+    if fname:
+        root = (PROJECTS_DIR / f"{project_id}_assets").resolve()
+        target = (root / "faces" / Path(str(fname)).name).resolve()
+        if target.is_relative_to(root):
+            target.unlink(missing_ok=True)
+    return {"deleted": True}
 
 
 @router.delete("/projects/{project_id}/players/{playerid}")
@@ -613,20 +950,14 @@ def delete_player(
     conn: sqlite3.Connection = Depends(get_project_db),
 ) -> dict[str, Any]:
     """Exclui o jogador em cascata, limpa `playernames` órfãos e devolve IDs ao `id_pool`."""
-    player = conn.execute(
-        """
-        SELECT playerid, firstnameid, lastnameid, commonnameid, playerjerseynameid, is_custom
-        FROM players
-        WHERE playerid = ?
-        """,
-        (playerid,),
-    ).fetchone()
+    player = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
     if player is None:
         raise HTTPException(
             status_code=404,
             detail=[{"campo": "playerid", "mensagem": f"Jogador {playerid} não encontrado."}],
         )
 
+    player_snapshot = dict(player)
     candidate_name_ids = {
         int(player["firstnameid"]),
         int(player["lastnameid"]),
@@ -635,10 +966,20 @@ def delete_player(
     }
     candidate_name_ids.discard(0)
 
-    removed_links = conn.execute(
-        "SELECT COUNT(*) AS total FROM teamplayerlinks WHERE playerid = ?",
-        (playerid,),
-    ).fetchone()["total"]
+    links_snapshot = [
+        dict(lr)
+        for lr in conn.execute(
+            "SELECT * FROM teamplayerlinks WHERE playerid = ?", (playerid,)
+        ).fetchall()
+    ]
+    names_snapshot = [
+        dict(nr)
+        for nr in conn.execute(
+            f"SELECT * FROM playernames WHERE nameid IN ({','.join(['?'] * len(candidate_name_ids))})",
+            list(candidate_name_ids),
+        ).fetchall()
+    ] if candidate_name_ids else []
+    removed_links = len(links_snapshot)
 
     # ON DELETE CASCADE remove automaticamente os registros em teamplayerlinks
     conn.execute("DELETE FROM players WHERE playerid = ?", (playerid,))
@@ -671,6 +1012,18 @@ def delete_player(
         )
         returned_player_id = True
 
+    record_undo(
+        conn,
+        "player_delete",
+        "player",
+        playerid,
+        f"Jogador ID {playerid} excluído",
+        {
+            "player": player_snapshot,
+            "links": links_snapshot,
+            "names": names_snapshot,
+        },
+    )
     conn.execute("UPDATE project_meta SET updated_at = datetime('now') WHERE id = 1")
     conn.execute(
         """

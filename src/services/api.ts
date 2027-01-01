@@ -18,6 +18,7 @@ export interface PlayerGridItem {
   posicao: number;
   nacionalidade: string;
   time_principal: string | null;
+  teamid_principal?: number | null;
   times: string | null;
   altura: number;
   peso: number;
@@ -162,6 +163,31 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  deleteProject: (projectId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    }),
+
+  detectFifa14: () => request<SystemDetectResult>('/api/system/detect-fifa14'),
+
+  browseFile: (payload: { kind: 'db' | 'xml' | 'folder'; initial_dir?: string }) =>
+    request<BrowseFileResult>('/api/system/browse-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  openFolder: (payload: {
+    target: 'projects' | 'backups' | 'exports' | 'documents_fifa' | 'project_assets' | 'custom';
+    project_id?: string;
+    path?: string;
+  }) =>
+    request<OpenFolderResult>('/api/system/open-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   listPlayers: (
     projectId: string,
     params: { page: number; pageSize: number; search?: string; position?: number | null },
@@ -178,14 +204,29 @@ export const api = {
   },
 
   getPlayer: (projectId: string, playerId: number) =>
-    request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`),
+    request<PlayerDetail>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`),
 
-  updatePlayer: (projectId: string, playerId: number, patch: Record<string, number>) =>
-    request<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`, {
+  updatePlayer: (projectId: string, playerId: number, patch: Record<string, unknown>) =>
+    request<PlayerDetail>(`/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     }),
+
+  uploadPlayerFace: (projectId: string, playerId: number, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ has_face: boolean; face_url: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/${playerId}/face`,
+      { method: 'POST', body: form },
+    );
+  },
+
+  deletePlayerFace: (projectId: string, playerId: number) =>
+    request<{ deleted: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/${playerId}/face`,
+      { method: 'DELETE' },
+    ),
 
   deletePlayer: (projectId: string, playerId: number) =>
     request<{ deleted: boolean; playerid: number }>(
@@ -294,6 +335,14 @@ export const api = {
       leagueabbr?: string;
       nationid?: number | null;
       level?: number;
+      display_name?: string;
+      long_name?: string;
+      use_default_3d_logo?: boolean;
+      obj_win_promo?: number;
+      obj_champions?: number;
+      obj_europa?: number;
+      obj_medium?: number;
+      obj_relegation?: number;
     },
   ) =>
     request<LeagueItem>(`/api/projects/${encodeURIComponent(projectId)}/leagues/${leagueId}`, {
@@ -301,6 +350,41 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  swapLeagueIds: (projectId: string, leagueIdA: number, leagueIdB: number) =>
+    request<{ swapped: boolean; a: number; b: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/leagues/swap-ids`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ league_id_a: leagueIdA, league_id_b: leagueIdB }),
+      },
+    ),
+
+  tuneLeagueOverall: (projectId: string, leagueId: number, delta: 1 | -1) =>
+    request<{ leagueid: number; delta: number; updated: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/leagues/${leagueId}/tune-overall`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta }),
+      },
+    ),
+
+  uploadLeagueLogo: (projectId: string, leagueId: number, slot: 'main' | 'banner', file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ slot: string; has_logo: boolean; logo_url: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/leagues/${leagueId}/logo/${slot}`,
+      { method: 'POST', body: form },
+    );
+  },
+
+  deleteLeagueLogo: (projectId: string, leagueId: number, slot: 'main' | 'banner') =>
+    request<{ deleted: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/leagues/${leagueId}/logo/${slot}`,
+      { method: 'DELETE' },
+    ),
 
   deleteLeague: (projectId: string, leagueId: number) =>
     request<{ deleted: boolean; leagueid: number; clubes_desvinculados: number }>(
@@ -348,21 +432,28 @@ export const api = {
   updateClub: (
     projectId: string,
     teamId: number,
-    payload: {
-      teamname?: string;
-      teamnameabbr?: string;
-      leagueid?: number | null;
-      nationid?: number | null;
-      transferbudget?: number;
-      domesticprestige?: number;
-      internationalprestige?: number;
-    },
+    payload: Record<string, unknown>,
   ) =>
     request<ClubDetail>(`/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  uploadClubExtraAsset: (projectId: string, teamId: number, slot: 'adboard' | 'flag', file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ slot: string; has_asset: boolean; url: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/asset/${slot}`,
+      { method: 'POST', body: form },
+    );
+  },
+
+  deleteClubExtraAsset: (projectId: string, teamId: number, slot: 'adboard' | 'flag') =>
+    request<{ deleted: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/asset/${slot}`,
+      { method: 'DELETE' },
+    ),
 
   deleteClub: (projectId: string, teamId: number) =>
     request<{ deleted: boolean; teamid: number; jogadores_desvinculados: number }>(
@@ -422,6 +513,145 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/logo`,
       { method: 'DELETE' },
     ),
+
+  previewPatch: (projectId: string) =>
+    request<PatchPreview>(`/api/projects/${encodeURIComponent(projectId)}/patch/preview`),
+
+  applyPatch: (projectId: string, payload: { limpar_squads: boolean; rotulo_backup: string }) =>
+    request<PatchApplyResult>(`/api/projects/${encodeURIComponent(projectId)}/patch/apply`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  exportPatch: (projectId: string) =>
+    request<PatchExportResult>(`/api/projects/${encodeURIComponent(projectId)}/patch/export`, {
+      method: 'POST',
+    }),
+
+  listBackups: (projectId: string) =>
+    request<BackupEntry[]>(`/api/projects/${encodeURIComponent(projectId)}/patch/backups`),
+
+  restoreBackup: (projectId: string, backupId: string) =>
+    request<BackupRestoreResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  addSquadMember: (
+    projectId: string,
+    teamId: number,
+    payload: { playerid: number; jerseynumber?: number; position?: number; is_captain?: boolean },
+  ) =>
+    request<{ added: boolean; teamid: number; playerid: number; jerseynumber: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/squad`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateSquadMember: (
+    projectId: string,
+    teamId: number,
+    playerId: number,
+    payload: { jerseynumber?: number; position?: number; is_captain?: boolean },
+  ) =>
+    request<{ updated: boolean; jerseynumber: number; position: number; is_captain: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/squad/${playerId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  removeSquadMember: (projectId: string, teamId: number, playerId: number) =>
+    request<{ removed: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/clubs/${teamId}/squad/${playerId}`,
+      { method: 'DELETE' },
+    ),
+
+  transferPlayer: (
+    projectId: string,
+    payload: {
+      playerid: number;
+      from_teamid?: number | null;
+      to_teamid: number;
+      jerseynumber?: number;
+      position?: number;
+      is_captain?: boolean;
+    },
+  ) =>
+    request<{ transferred: boolean; playerid: number; to_teamid: number; jerseynumber: number | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/transfers`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  createManualPlayer: (
+    projectId: string,
+    payload: {
+      firstname: string;
+      lastname: string;
+      commonname?: string;
+      nationality: number;
+      idade: number;
+      preferredposition1: number;
+      overallrating: number;
+      potential: number;
+      height: number;
+      weight: number;
+      preferredfoot: number;
+      teamid?: number | null;
+      jerseynumber?: number;
+    },
+  ) =>
+    request<{ playerid: number; nome_completo: string; overallrating: number; teamid: number | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/manual`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  duplicatePlayer: (
+    projectId: string,
+    playerId: number,
+    payload: { nome?: string; target_teamid?: number | null; copiar_clube?: boolean },
+  ) =>
+    request<{ playerid: number; nome_completo: string; overallrating: number; teamid: number | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/${playerId}/duplicate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getHistory: (projectId: string, params?: { limit?: number; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.search && params.search.trim()) qs.set('search', params.search.trim());
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    return request<HistoryResponse>(`/api/projects/${encodeURIComponent(projectId)}/history${q}`);
+  },
+
+  undoLast: (projectId: string) =>
+    request<UndoResult>(`/api/projects/${encodeURIComponent(projectId)}/history/undo`, {
+      method: 'POST',
+    }),
+
+  undoTo: (projectId: string, entryId: number) =>
+    request<UndoResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/history/undo-to/${entryId}`,
+      { method: 'POST' },
+    ),
 };
 
 export interface NationItem {
@@ -439,6 +669,18 @@ export interface LeagueItem {
   is_custom: boolean;
   is_modified: boolean;
   club_count: number;
+  display_name?: string;
+  long_name?: string;
+  use_default_3d_logo?: boolean;
+  obj_win_promo?: number;
+  obj_champions?: number;
+  obj_europa?: number;
+  obj_medium?: number;
+  obj_relegation?: number;
+  has_logo_main?: boolean;
+  logo_main_url?: string | null;
+  has_logo_banner?: boolean;
+  logo_banner_url?: string | null;
 }
 
 export type KitType = 'home' | 'away' | 'gk' | 'third';
@@ -486,13 +728,223 @@ export interface ClubsPage {
 }
 
 export interface ClubDetail extends Omit<ClubSummary, 'player_count'> {
+  display_name?: string;
+  short_name?: string;
+  full_name?: string;
+  stadium_name?: string;
+  manager_firstname?: string;
+  manager_lastname?: string;
+  color1?: string;
+  color2?: string;
+  color3?: string;
+  objective?: string;
+  highest_expected?: string;
+  probable?: string;
+  rivalteam?: number | null;
+  balltype?: number;
+  last_year_league?: number | null;
+  last_year_pos?: number;
+  last_year_champion?: boolean;
+  traits?: Record<string, boolean>;
+  has_adboard?: boolean;
+  adboard_url?: string | null;
+  has_flag?: boolean;
+  flag_url?: string | null;
   kits: ClubKit[];
   squad: Array<{
     playerid: number;
     nome_completo: string;
     overallrating: number;
     posicao: number;
+    squad_position?: number;
     jerseynumber: number;
     is_captain: boolean;
   }>;
+}
+
+export interface PlayerDetail {
+  playerid: number;
+  firstname: string;
+  lastname: string;
+  commonname: string;
+  playerjerseyname: string;
+  nationality: number;
+  nation_name: string;
+  birthdate: number;
+  height: number;
+  weight: number;
+  preferredfoot: number;
+  weakfootabilitytypecode: number;
+  skillmoves: number;
+  preferredposition1: number;
+  preferredposition2: number;
+  preferredposition3: number;
+  preferredposition4: number;
+  overallrating: number;
+  potential: number;
+  internationalrep: number;
+  headassetid: number;
+  headclasscode: number;
+  hairtypecode: number;
+  contractvaliduntil: number;
+  is_custom: number;
+  is_modified: number;
+  has_face: boolean;
+  face_url: string | null;
+  team: {
+    teamid: number;
+    teamname: string;
+    jerseynumber: number;
+    position: number;
+    is_captain: boolean;
+    has_logo: boolean;
+    logo_url: string | null;
+  } | null;
+  raw_json: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface PatchPreview {
+  source_db_path: string;
+  source_meta_xml: string;
+  source_exists: boolean;
+  meta_exists: boolean;
+  sha256_alterado: boolean;
+  last_patch_at: string | null;
+  last_backup_path: string | null;
+  docs_fifa_dir: string | null;
+  arquivos_squad: Array<{ nome: string; caminho: string; tamanho_bytes: number }>;
+  arquivos_bh: string[];
+  validacao: ValidationReport;
+  resumo: {
+    jogadores_editados: number;
+    jogadores_criados: number;
+    jogadores_excluidos: number;
+    nomes_novos: number;
+    clubes_editados: number;
+    clubes_criados: number;
+    clubes_excluidos: number;
+    vinculos_alterados?: number;
+    ligas_modificadas: number;
+    logos_pendentes: number;
+    kits_pendentes: number;
+    total_operacoes: number;
+  };
+  itens: Array<{ tipo: string; entidade: string; detalhe: string }>;
+  pode_aplicar: boolean;
+}
+
+export interface PatchApplyResult {
+  aplicado: boolean;
+  backup_id: string;
+  backup_dir: string;
+  operacoes: number;
+  bytes: number;
+  jogadores_verificados: number;
+  squads_removidos: string[];
+  arquivos_bh: string[];
+  novo_sha256: string;
+}
+
+export interface PatchExportResult {
+  exportado: boolean;
+  arquivo: string;
+  bytes: number;
+  operacoes: number;
+  jogadores_verificados: number;
+  sha256: string;
+}
+
+export interface BackupEntry {
+  backup_id: string;
+  project_id: string;
+  label: string;
+  created_at: string;
+  source_db_path: string;
+  source_sha256: string;
+  file_size: number;
+  archived_squad_files: Array<{ nome: string; origem: string }>;
+  disponivel: boolean;
+}
+
+export interface BackupRestoreResult {
+  restaurado: boolean;
+  backup_id: string;
+  destino: string;
+  sha256: string;
+  squads_restaurados: string[];
+}
+
+export interface UndoEntry {
+  id: number;
+  action: string;
+  entity_type: string;
+  entity_id: number | null;
+  summary: string;
+  created_at: string;
+  undone_at?: string | null;
+  undone?: boolean;
+  is_top?: boolean;
+}
+
+export interface AuditEntry {
+  id: number;
+  action: string;
+  entity_type: string | null;
+  entity_id: number | null;
+  message: string;
+  created_at: string;
+}
+
+export interface HistoryResponse {
+  undo_available: boolean;
+  undo_count: number;
+  next_undo: UndoEntry | null;
+  undo_items: UndoEntry[];
+  audit_items: AuditEntry[];
+}
+
+export interface UndoResult {
+  undone: boolean;
+  id: number;
+  action?: string;
+  entity_type?: string;
+  entity_id?: number | null;
+  summary: string;
+  reverted_count: number;
+  undo_count: number;
+  next_undo: UndoEntry | null;
+}
+
+export interface DetectedFifaInstall {
+  install_dir: string;
+  db_dir: string;
+  fifa_path: string;
+  meta_path: string;
+  meta_exists: boolean;
+}
+
+export interface SystemDetectResult {
+  platform: string;
+  is_windows: boolean;
+  is_frozen: boolean;
+  installs: DetectedFifaInstall[];
+  documents_fifa_dir: string | null;
+  projects_dir: string;
+  backups_dir: string;
+  exports_dir: string;
+}
+
+export interface BrowseFileResult {
+  cancelled: boolean;
+  unsupported: boolean;
+  path: string | null;
+  meta_path: string | null;
+  mensagem?: string;
+}
+
+export interface OpenFolderResult {
+  opened: boolean;
+  path: string;
+  mensagem?: string;
 }

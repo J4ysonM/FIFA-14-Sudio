@@ -65,46 +65,70 @@ def _wait_for_health(url: str, timeout_s: float = 20.0) -> bool:
     return False
 
 
+def _show_error_dialog(message: str) -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(0, message, "FIFA 14 Studio", 0x10)
+            return
+        except Exception:
+            pass
+    print(f"[FIFA 14 Studio] {message}", file=sys.stderr)
+
+
 def main() -> None:
     multiprocessing.freeze_support()
 
-    port = _pick_free_port(8000)
-    url = f"http://127.0.0.1:{port}"
+    try:
+        port = _pick_free_port(8000)
+        url = f"http://127.0.0.1:{port}"
 
-    # log_config=None evita erro de isatty() quando compilado com --noconsole no Windows
-    server = uvicorn.Server(
-        uvicorn.Config(
-            app=app,
-            host="127.0.0.1",
-            port=port,
-            log_config=None,
-            access_log=False,
+        # log_config=None evita erro de isatty() quando compilado com --noconsole no Windows
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app=app,
+                host="127.0.0.1",
+                port=port,
+                log_config=None,
+                access_log=False,
+            )
         )
-    )
-    server_thread = threading.Thread(target=server.run, daemon=True)
-    server_thread.start()
+        server_thread = threading.Thread(target=server.run, daemon=True)
+        server_thread.start()
 
-    _wait_for_health(url)
+        if not _wait_for_health(url):
+            _show_error_dialog(
+                "Não foi possível iniciar o servidor interno do FIFA 14 Studio.\n"
+                "Verifique se o antivírus não bloqueou o executável e tente novamente."
+            )
+            server.should_exit = True
+            return
 
-    webview.create_window(
-        title="FIFA 14 Studio",
-        url=url,
-        width=1360,
-        height=860,
-        min_size=(960, 620),
-        background_color="#f0f0f0",
-    )
-    import inspect
+        webview.create_window(
+            title="FIFA 14 Studio",
+            url=url,
+            width=1360,
+            height=860,
+            min_size=(960, 620),
+            background_color="#f0f0f0",
+        )
+        import inspect
 
-    _icon_path = _BASE_DIR / "assets" / "icon.ico"
-    _start_kwargs: dict[str, object] = {}
-    if _icon_path.is_file() and "icon" in inspect.signature(webview.start).parameters:
-        _start_kwargs["icon"] = str(_icon_path)
+        _icon_path = _BASE_DIR / "assets" / "icon.ico"
+        _start_kwargs: dict[str, object] = {}
+        if _icon_path.is_file() and "icon" in inspect.signature(webview.start).parameters:
+            _start_kwargs["icon"] = str(_icon_path)
 
-    webview.start(**_start_kwargs)
+        webview.start(**_start_kwargs)
 
-    server.should_exit = True
-    server_thread.join(timeout=2.0)
+        server.should_exit = True
+        server_thread.join(timeout=2.0)
+    except Exception as exc:
+        _show_error_dialog(
+            f"Ocorreu um erro ao abrir o FIFA 14 Studio:\n{exc}\n\n"
+            "Certifique-se de ter o Microsoft Edge WebView2 Runtime instalado no Windows."
+        )
 
 
 if __name__ == "__main__":

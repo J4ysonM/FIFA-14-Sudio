@@ -175,3 +175,110 @@ export function guessCsvMapping(headers: string[]): Record<string, string> {
   }
   return mapping;
 }
+
+// Época de datas do FIFA 14 (dias desde 1582-10-14)
+const EA_EPOCH_MS = Date.UTC(1582, 9, 14);
+const MS_PER_DAY = 86_400_000;
+
+export function eaDateToIso(days: number | null | undefined): string {
+  if (!days || !Number.isFinite(days)) return '1990-01-01';
+  const d = new Date(EA_EPOCH_MS + Math.round(days) * MS_PER_DAY);
+  if (Number.isNaN(d.getTime())) return '1990-01-01';
+  const y = String(d.getUTCFullYear()).padStart(4, '0');
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function isoToEaDate(iso: string): number {
+  const parts = iso.split('-').map((x) => Number.parseInt(x, 10));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return 150000;
+  const ms = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  return Math.max(0, Math.round((ms - EA_EPOCH_MS) / MS_PER_DAY));
+}
+
+export const BODY_TYPE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Médio' },
+  { value: 1, label: 'Esguio' },
+  { value: 2, label: 'Forte / Musculoso' },
+  { value: 3, label: 'Alto e Médio' },
+  { value: 4, label: 'Alto e Esguio' },
+  { value: 5, label: 'Alto e Forte' },
+  { value: 6, label: 'Baixo e Médio' },
+  { value: 7, label: 'Baixo e Esguio' },
+  { value: 8, label: 'Baixo e Forte' },
+];
+
+export const WEAK_FOOT_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: '1 · Muito Fraco' },
+  { value: 2, label: '2 · Fraco' },
+  { value: 3, label: '3 · Médio' },
+  { value: 4, label: '4 · Bom' },
+  { value: 5, label: '5 · Excelente' },
+];
+
+export const REPUTATION_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: '1 · Baixa' },
+  { value: 2, label: '2 · Média-Baixa' },
+  { value: 3, label: '3 · Média' },
+  { value: 4, label: '4 · Alta' },
+  { value: 5, label: '5 · Classe Mundial' },
+];
+
+export const SLEEVE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Manga Curta' },
+  { value: 1, label: 'Manga Longa' },
+];
+
+export const JERSEY_STYLE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Para fora' },
+  { value: 1, label: 'Para dentro' },
+];
+
+export const SOCKS_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Normal' },
+  { value: 1, label: 'Alto' },
+  { value: 2, label: 'Baixo' },
+];
+
+export const WINTER_ACC_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Nenhum' },
+  { value: 1, label: 'Manga longa sem térmica' },
+  { value: 2, label: 'Térmica / Segunda pele' },
+  { value: 3, label: 'Luvas de frio' },
+  { value: 4, label: 'Térmica + Luvas' },
+];
+
+export const ACCESSORY_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Nenhum' },
+  { value: 1, label: 'Faixa de pulso (E)' },
+  { value: 2, label: 'Faixa de pulso (D)' },
+  { value: 3, label: 'Faixas de pulso (ambas)' },
+  { value: 4, label: 'Munhequeira / Esparadrapo' },
+  { value: 5, label: 'Tornozeleira' },
+  { value: 6, label: 'Faixa de cabeça' },
+];
+
+export const OBJECTIVE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'win_title', label: 'Vencer o título' },
+  { value: 'auto_promotion', label: 'Conquistar acesso direto' },
+  { value: 'champions', label: 'Classificar p/ Champions / Playoff' },
+  { value: 'europa', label: 'Vaga em competição continental' },
+  { value: 'high_finish', label: 'Terminar na parte de cima' },
+  { value: 'mid_table', label: 'Meio de tabela' },
+  { value: 'avoid_relegation', label: 'Evitar o rebaixamento' },
+];
+
+export const TEAM_TRAIT_LABELS: Array<{ key: string; label: string }> = [
+  { key: 'impatient_board', label: 'Diretoria impaciente' },
+  { key: 'loyal_board', label: 'Diretoria leal' },
+  { key: 'squad_rotation', label: 'Rodízio de elenco' },
+  { key: 'consistent_lineup', label: 'Escalação consistente' },
+  { key: 'defend_lead', label: 'Defender vantagem' },
+  { key: 'keep_up_pressure', label: 'Manter pressão' },
+  { key: 'switch_wingers', label: 'Inverter pontas' },
+  { key: 'center_backs_split', label: 'Zagueiros abertos' },
+  { key: 'more_attacking_home', label: 'Mais ofensivo em casa' },
+  { key: 'short_out_back', label: 'Saída curta de bola' },
+];
+

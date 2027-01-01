@@ -12,8 +12,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.clubs import router as clubs_router
+from backend.app.api.history import router as history_router
 from backend.app.api.imports import router as imports_router
+from backend.app.api.patcher import router as patcher_router
 from backend.app.api.players import router as players_router
+from backend.app.api.system import router as system_router
+from backend.app.api.transfers import router as transfers_router
 
 APP_VERSION = "0.1.0"
 
@@ -47,6 +51,32 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
     return JSONResponse(status_code=422, content={"detail": detalhes})
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception):
+    """Registra o erro completo em log local e devolve mensagem legível em pt-BR."""
+    import traceback
+
+    try:
+        log_base = Path(os.environ.get("FIFA14_STUDIO_DATA_DIR") or (Path.home() / "Documents" / "FIFA 14 Studio"))
+        log_base.mkdir(parents=True, exist_ok=True)
+        with (log_base / "studio_errors.log").open("a", encoding="utf-8") as fh:
+            fh.write(f"\n--- {type(exc).__name__}: {exc} ---\n")
+            fh.write(traceback.format_exc())
+    except OSError:
+        pass
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": [
+                {
+                    "campo": "servidor",
+                    "mensagem": f"{type(exc).__name__}: {exc}",
+                }
+            ]
+        },
+    )
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     """Health check básico da API."""
@@ -56,6 +86,10 @@ def health() -> dict[str, str]:
 app.include_router(players_router)
 app.include_router(imports_router)
 app.include_router(clubs_router)
+app.include_router(patcher_router)
+app.include_router(transfers_router)
+app.include_router(history_router)
+app.include_router(system_router)
 
 # No modo empacotado (.exe), o próprio FastAPI serve o build estático do React em /
 _dist_env = os.environ.get("FIFA14_DIST_DIR")

@@ -1,7 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pencil, Search, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Table2,
+  Trash2,
+  UserSquare2,
+  X,
+} from 'lucide-react';
 import { formatFoot, formatPosition, POSITION_FULL_OPTIONS } from '../lib/fifa';
-import { api, ApiError, type PlayerGridItem } from '../services/api';
+import {
+  api,
+  ApiError,
+  type ClubSummary,
+  type NationItem,
+  type PlayerGridItem,
+} from '../services/api';
+import { PlayerCm14Editor } from './PlayerCm14Editor';
 import { PlayerDrawer } from './PlayerDrawer';
 
 interface PlayersViewProps {
@@ -158,6 +178,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
   const [columnGroup, setColumnGroup] = useState<ColumnGroupId>('geral');
   const [page, setPage] = useState(1);
 
+  const [viewMode, setViewMode] = useState<'cm14' | 'grid'>('cm14');
   const [items, setItems] = useState<PlayerGridItem[]>([]);
   const [total, setTotal] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -175,9 +196,47 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
   const [deleteTarget, setDeleteTarget] = useState<PlayerGridItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Criação manual de jogador
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [nations, setNations] = useState<NationItem[]>([]);
+  const [createClubSearch, setCreateClubSearch] = useState('');
+  const [createClubs, setCreateClubs] = useState<ClubSummary[]>([]);
+  const [creatingPlayer, setCreatingPlayer] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    firstname: '',
+    lastname: '',
+    commonname: '',
+    nationality: '54',
+    idade: '21',
+    preferredposition1: '25',
+    overallrating: '72',
+    potential: '82',
+    height: '180',
+    weight: '75',
+    preferredfoot: '1',
+    teamid: '',
+    jerseynumber: '',
+  });
+
+  // Duplicar jogador
+  const [duplicateTarget, setDuplicateTarget] = useState<PlayerGridItem | null>(null);
+  const [duplicateName, setDuplicateName] = useState('');
+  const [duplicateKeepClub, setDuplicateKeepClub] = useState(true);
+  const [duplicating, setDuplicating] = useState(false);
+
+  // Transferência rápida
+  const [transferTarget, setTransferTarget] = useState<PlayerGridItem | null>(null);
+  const [transferClubSearch, setTransferClubSearch] = useState('');
+  const [transferClubs, setTransferClubs] = useState<ClubSummary[]>([]);
+  const [transferDestId, setTransferDestId] = useState('');
+  const [transferJersey, setTransferJersey] = useState('');
+  const [transferring, setTransferring] = useState(false);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
   const skipBlurCommitRef = useRef(false);
+
+  const anyModalOpen = Boolean(drawerPlayer || deleteTarget || showCreateModal || duplicateTarget || transferTarget);
 
   const activeGroup = useMemo(
     () => GROUP_TABS.find((g) => g.id === columnGroup) ?? GROUP_TABS[0],
@@ -206,6 +265,11 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
       if (trimmed && /^\d+$/.test(trimmed)) {
         const exactMatch = data.items.find((row) => String(row.playerid) === trimmed);
         if (exactMatch) setSelectedId(exactMatch.playerid);
+      } else {
+        setSelectedId((prev) => {
+          if (prev && data.items.some((row) => row.playerid === prev)) return prev;
+          return data.items.length > 0 ? data.items[0].playerid : prev;
+        });
       }
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
@@ -231,7 +295,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !drawerPlayer) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !anyModalOpen) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -239,7 +303,71 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerPlayer]);
+  }, [anyModalOpen]);
+
+  // Carrega nações para o editor CM14 e modal de criação manual
+  useEffect(() => {
+    if ((!showCreateModal && viewMode !== 'cm14') || nations.length > 0) return;
+    let cancelled = false;
+    api
+      .listNations(projectId)
+      .then((list) => {
+        if (!cancelled) setNations(list);
+      })
+      .catch(() => {
+        if (!cancelled) setNations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreateModal, viewMode, nations.length, projectId]);
+
+  // Busca clubes no modal de criação manual
+  useEffect(() => {
+    if (!showCreateModal) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.listClubs(projectId, {
+          page: 1,
+          pageSize: 40,
+          search: createClubSearch.trim(),
+        });
+        if (!cancelled) setCreateClubs(res.items);
+      } catch {
+        if (!cancelled) setCreateClubs([]);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [showCreateModal, createClubSearch, projectId]);
+
+  // Busca clubes no modal de transferência rápida
+  useEffect(() => {
+    if (!transferTarget) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.listClubs(projectId, {
+          page: 1,
+          pageSize: 40,
+          search: transferClubSearch.trim(),
+        });
+        if (!cancelled) {
+          const originId = transferTarget.teamid_principal ?? null;
+          setTransferClubs(res.items.filter((c) => c.teamid !== originId));
+        }
+      } catch {
+        if (!cancelled) setTransferClubs([]);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [transferTarget, transferClubSearch, projectId]);
 
   const applySearchNow = () => {
     setPage(1);
@@ -312,14 +440,144 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
 
   useEffect(() => {
     const onGlobalSave = (e: Event) => {
-      if (editingCell && !drawerPlayer) {
+      if (editingCell && !anyModalOpen) {
         e.preventDefault();
         commitInlineEdit();
       }
     };
     window.addEventListener('fifa14:save', onGlobalSave);
     return () => window.removeEventListener('fifa14:save', onGlobalSave);
-  }, [editingCell, drawerPlayer, commitInlineEdit]);
+  }, [editingCell, anyModalOpen, commitInlineEdit]);
+
+  const handleCreateManualPlayer = async () => {
+    if (!createForm.firstname.trim() && !createForm.lastname.trim() && !createForm.commonname.trim()) {
+      onNotify('error', 'Informe pelo menos nome, sobrenome ou apelido.');
+      return;
+    }
+    const ovr = Number.parseInt(createForm.overallrating, 10);
+    const pot = Number.parseInt(createForm.potential, 10);
+    if (Number.isNaN(ovr) || ovr < 1 || ovr > 99 || Number.isNaN(pot) || pot < 1 || pot > 99) {
+      onNotify('error', 'OVR e POT devem estar entre 1 e 99.');
+      return;
+    }
+    const jerseyNum = createForm.jerseynumber.trim()
+      ? Number.parseInt(createForm.jerseynumber.trim(), 10)
+      : undefined;
+    if (jerseyNum !== undefined && (Number.isNaN(jerseyNum) || jerseyNum < 1 || jerseyNum > 99)) {
+      onNotify('error', 'O número da camisa deve estar entre 1 e 99.');
+      return;
+    }
+
+    setCreatingPlayer(true);
+    try {
+      const created = await api.createManualPlayer(projectId, {
+        firstname: createForm.firstname.trim(),
+        lastname: createForm.lastname.trim(),
+        commonname: createForm.commonname.trim() || undefined,
+        nationality: Number.parseInt(createForm.nationality, 10) || 54,
+        idade: Number.parseInt(createForm.idade, 10) || 21,
+        preferredposition1: Number.parseInt(createForm.preferredposition1, 10) || 25,
+        overallrating: ovr,
+        potential: pot,
+        height: Number.parseInt(createForm.height, 10) || 180,
+        weight: Number.parseInt(createForm.weight, 10) || 75,
+        preferredfoot: Number.parseInt(createForm.preferredfoot, 10) || 1,
+        teamid: createForm.teamid ? Number.parseInt(createForm.teamid, 10) : null,
+        ...(jerseyNum !== undefined ? { jerseynumber: jerseyNum } : {}),
+      });
+      onNotify(
+        'success',
+        `Jogador "${created.nome_completo}" criado (ID ${created.playerid}, OVR ${created.overallrating}).`,
+      );
+      setShowCreateModal(false);
+      setCreateClubSearch('');
+      setCreateForm({
+        firstname: '',
+        lastname: '',
+        commonname: '',
+        nationality: '54',
+        idade: '21',
+        preferredposition1: '25',
+        overallrating: '72',
+        potential: '82',
+        height: '180',
+        weight: '75',
+        preferredfoot: '1',
+        teamid: '',
+        jerseynumber: '',
+      });
+      setSelectedId(created.playerid);
+      loadPlayers();
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao criar jogador.');
+    } finally {
+      setCreatingPlayer(false);
+    }
+  };
+
+  const confirmDuplicate = async () => {
+    if (!duplicateTarget) return;
+    setDuplicating(true);
+    try {
+      const cloned = await api.duplicatePlayer(projectId, duplicateTarget.playerid, {
+        nome: duplicateName.trim() || undefined,
+        copiar_clube: duplicateKeepClub,
+      });
+      onNotify(
+        'success',
+        `Clone "${cloned.nome_completo}" criado com sucesso (ID ${cloned.playerid}).`,
+      );
+      setDuplicateTarget(null);
+      setDuplicateName('');
+      setSelectedId(cloned.playerid);
+      loadPlayers();
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao duplicar jogador.');
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
+  const confirmQuickTransfer = async () => {
+    if (!transferTarget) return;
+    const destId = Number.parseInt(transferDestId, 10);
+    if (Number.isNaN(destId) || destId <= 0) {
+      onNotify('error', 'Selecione o clube de destino.');
+      return;
+    }
+    const jerseyNum = transferJersey.trim()
+      ? Number.parseInt(transferJersey.trim(), 10)
+      : undefined;
+    if (jerseyNum !== undefined && (Number.isNaN(jerseyNum) || jerseyNum < 1 || jerseyNum > 99)) {
+      onNotify('error', 'O número da camisa deve estar entre 1 e 99.');
+      return;
+    }
+    setTransferring(true);
+    try {
+      const res = await api.transferPlayer(projectId, {
+        playerid: transferTarget.playerid,
+        from_teamid: transferTarget.teamid_principal ?? null,
+        to_teamid: destId,
+        ...(jerseyNum !== undefined ? { jerseynumber: jerseyNum } : {}),
+      });
+      const destName = transferClubs.find((c) => c.teamid === destId)?.teamname ?? `ID ${destId}`;
+      onNotify(
+        'success',
+        `${transferTarget.nome_completo} transferido para ${destName}${
+          res.jerseynumber ? ` (camisa nº ${res.jerseynumber})` : ''
+        }.`,
+      );
+      setTransferTarget(null);
+      setTransferClubSearch('');
+      setTransferDestId('');
+      setTransferJersey('');
+      loadPlayers();
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao transferir jogador.');
+    } finally {
+      setTransferring(false);
+    }
+  };
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
@@ -412,19 +670,44 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
     );
   };
 
+  const selectedPlayerRow = useMemo(
+    () => items.find((r) => r.playerid === selectedId) ?? null,
+    [items, selectedId],
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col border border-[#adb5bd] bg-white">
-      {/* Barra de busca rápida e filtros no topo da grade */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#f5f6f7] px-2.5 py-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <label
-            htmlFor="players-quick-search"
-            className="whitespace-nowrap text-[12px] font-medium text-[#222]"
+    <div className="flex min-h-0 flex-1 flex-col border border-[#adb5bd] bg-[#f0f0f0]">
+      {/* Barra seletora verde estilo Creation Master 14 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#9ab886] bg-[#d8f1c7] px-2.5 py-1.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <select
+            value={selectedId ?? ''}
+            onChange={(e) => setSelectedId(e.target.value ? Number(e.target.value) : null)}
+            aria-label="Selecionar jogador"
+            className="h-6 min-w-[200px] max-w-[260px] border border-[#7fa06b] bg-white px-1.5 text-[12px] font-medium text-[#111] outline-none focus:border-[#0078d7]"
           >
-            Busca rápida:
-          </label>
-          <div className="relative min-w-[220px] max-w-md flex-1">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#666]" />
+            {items.length === 0 ? (
+              <option value="">Nenhum jogador</option>
+            ) : (
+              items.map((p) => (
+                <option key={p.playerid} value={p.playerid}>
+                  {p.nome_completo} ({formatPosition(p.posicao)} · {p.overallrating})
+                </option>
+              ))
+            )}
+          </select>
+
+          <button
+            type="button"
+            onClick={loadPlayers}
+            title="Atualizar lista"
+            className="inline-flex h-6 w-6 items-center justify-center border border-[#7fa06b] bg-[#f4f8f1] text-[#2b5b1a] hover:bg-white"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <div className="relative min-w-[190px] max-w-[260px] flex-1">
+            <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#555]" />
             <input
               ref={searchInputRef}
               id="players-quick-search"
@@ -443,16 +726,14 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
                   setPage(1);
                 }
               }}
-              placeholder="Nome ou ID do jogador (ex: Messi ou 158023)..."
+              placeholder="Buscar nome ou ID (Ctrl+F)..."
               aria-label="Buscar jogador por nome ou ID"
-              className="h-7 w-full rounded-[2px] border border-[#adadad] bg-white pl-7 pr-16 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
+              className="h-6 w-full border border-[#7fa06b] bg-white pl-6 pr-12 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
             />
             {searchInput ? (
-              <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-1">
+              <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
                 {isNumericSearch && (
-                  <span className="font-mono text-[10px] font-semibold text-[#005a9e]">
-                    ID
-                  </span>
+                  <span className="font-mono text-[10px] font-semibold text-[#005a9e]">ID</span>
                 )}
                 <button
                   type="button"
@@ -464,21 +745,15 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
                   }}
                   title="Limpar busca (Esc)"
                   aria-label="Limpar busca"
-                  className="rounded-[2px] p-0.5 text-[#666] hover:bg-[#e5f1fb] hover:text-[#111]"
+                  className="p-0.5 text-[#666] hover:bg-[#e5f1fb] hover:text-[#111]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                 </button>
               </div>
-            ) : (
-              <span
-                className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 font-mono text-[10px] text-[#888]"
-                aria-hidden="true"
-              >
-                Ctrl+F
-              </span>
-            )}
+            ) : null}
           </div>
 
+          <span className="text-[11px] font-medium text-[#224117]">Filtro</span>
           <select
             value={positionFilter}
             onChange={(e) => {
@@ -486,9 +761,9 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
               setPositionFilter(e.target.value);
             }}
             aria-label="Filtrar por posição"
-            className="h-7 rounded-[2px] border border-[#adadad] bg-white px-2 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
+            className="h-6 border border-[#7fa06b] bg-white px-1.5 text-[11px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
           >
-            <option value="">Todas as posições</option>
+            <option value="">Todas posições</option>
             {POSITION_FULL_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
@@ -500,27 +775,150 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
             <button
               type="button"
               onClick={clearAllFilters}
-              className="h-7 whitespace-nowrap rounded-[2px] border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+              className="h-6 whitespace-nowrap border border-[#7fa06b] bg-[#f4f8f1] px-2 text-[11px] text-[#111] hover:bg-white"
             >
-              Limpar filtros
+              Limpar
             </button>
+          )}
+
+          {/* Ações rápidas sobre o jogador selecionado */}
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            title="Criar novo jogador"
+            className="inline-flex h-6 items-center gap-1 border border-[#005a9e] bg-[#0078d7] px-2 text-[11px] font-medium text-white hover:bg-[#0063b1]"
+          >
+            <Plus className="h-3 w-3" />
+            Novo
+          </button>
+          {selectedPlayerRow && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setDuplicateTarget(selectedPlayerRow);
+                  setDuplicateName(`${selectedPlayerRow.nome_completo} II`);
+                  setDuplicateKeepClub(true);
+                }}
+                title="Duplicar jogador selecionado"
+                className="inline-flex h-6 items-center gap-1 border border-[#7fa06b] bg-[#f4f8f1] px-2 text-[11px] text-[#111] hover:bg-white"
+              >
+                <Copy className="h-3 w-3" />
+                Duplicar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTransferTarget(selectedPlayerRow);
+                  setTransferClubSearch('');
+                  setTransferDestId('');
+                  setTransferJersey('');
+                }}
+                title="Transferir jogador selecionado"
+                className="inline-flex h-6 items-center gap-1 border border-[#7fa06b] bg-[#f4f8f1] px-2 text-[11px] text-[#111] hover:bg-white"
+              >
+                <ArrowLeftRight className="h-3 w-3" />
+                Transferir
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(selectedPlayerRow)}
+                title="Excluir jogador selecionado"
+                className="inline-flex h-6 items-center gap-1 border border-[#c98888] bg-[#fff5f5] px-2 text-[11px] text-[#991b1b] hover:bg-[#fee2e2]"
+              >
+                <Trash2 className="h-3 w-3" />
+                Excluir
+              </button>
+            </>
           )}
         </div>
 
-        <span className="whitespace-nowrap text-[11px] text-[#495057]">
-          <strong className="font-mono tabular-nums text-[#111]">
-            {total.toLocaleString('pt-BR')}
-          </strong>{' '}
-          {total === 1 ? 'jogador' : 'jogadores'}
-          {searchQuery.trim() && (
-            <span className="text-[#005a9e]">
-              {' '}
-              · filtro: &ldquo;{searchQuery.trim()}&rdquo;
-            </span>
-          )}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="hidden whitespace-nowrap text-[11px] text-[#224117] sm:inline">
+            <strong className="font-mono">{total.toLocaleString('pt-BR')}</strong> jog.
+          </span>
+          <div className="inline-flex overflow-hidden border border-[#7fa06b] bg-white">
+            <button
+              type="button"
+              onClick={() => setViewMode('cm14')}
+              className={`inline-flex h-6 items-center gap-1 px-2 text-[11px] ${
+                viewMode === 'cm14'
+                  ? 'bg-[#0078d7] font-semibold text-white'
+                  : 'text-[#222] hover:bg-[#e5f1fb]'
+              }`}
+            >
+              <UserSquare2 className="h-3 w-3" />
+              Ficha CM14
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex h-6 items-center gap-1 border-l border-[#7fa06b] px-2 text-[11px] ${
+                viewMode === 'grid'
+                  ? 'bg-[#0078d7] font-semibold text-white'
+                  : 'text-[#222] hover:bg-[#e5f1fb]'
+              }`}
+            >
+              <Table2 className="h-3 w-3" />
+              Grade rápida
+            </button>
+          </div>
+        </div>
       </div>
 
+      {viewMode === 'cm14' ? (
+        selectedId !== null ? (
+          <PlayerCm14Editor
+            projectId={projectId}
+            playerId={selectedId}
+            nations={nations}
+            onNotify={onNotify}
+            onSaved={(msg) => {
+              onNotify('success', msg);
+              loadPlayers();
+            }}
+            onRequestTransfer={(pl) => {
+              const displayName =
+                pl.commonname || `${pl.firstname} ${pl.lastname}`.trim() || `ID ${pl.playerid}`;
+              setTransferTarget({
+                playerid: pl.playerid,
+                nome_completo: displayName,
+                overallrating: pl.overallrating,
+                potential: pl.potential,
+                posicao: pl.preferredposition1,
+                nacionalidade: pl.nation_name || '',
+                time_principal: pl.team?.teamname ?? null,
+                teamid_principal: pl.team?.teamid ?? null,
+                times: pl.team?.teamname ?? null,
+                altura: pl.height,
+                peso: pl.weight,
+                pe_preferido: pl.preferredfoot,
+                is_custom: Boolean(pl.is_custom),
+                is_modified: Boolean(pl.is_modified),
+              });
+              setTransferClubSearch('');
+              setTransferDestId('');
+              setTransferJersey('');
+            }}
+          />
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center bg-[#f0f0f0] p-6 text-center text-[12px] text-[#555]">
+            <p className="font-medium text-[#222]">
+              {loading ? 'Carregando jogadores...' : 'Nenhum jogador encontrado.'}
+            </p>
+            {!loading && (
+              <button
+                type="button"
+                onClick={onOpenGenerator}
+                className="mt-3 border border-[#005a9e] bg-[#0078d7] px-3.5 py-1 text-[12px] text-white hover:bg-[#0063b1]"
+              >
+                Gerar jogador
+              </button>
+            )}
+          </div>
+        )
+      ) : (
+        <>
       {/* Abas clássicas de atributos da grade (estilo planilha / Creation Master) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#eceff2] px-2.5 pt-1">
         <div className="flex items-end gap-0.5 overflow-x-auto" role="tablist" aria-label="Grupos de atributos">
@@ -593,7 +991,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
                   Pé
                 </th>
               )}
-              <th className="w-16 border-b border-[#c8cdd3] px-1.5 py-1.5 text-center">Ações</th>
+              <th className="w-28 border-b border-[#c8cdd3] px-1.5 py-1.5 text-center">Ações</th>
             </tr>
           </thead>
           <tbody>
@@ -700,6 +1098,35 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setTransferTarget(row);
+                            setTransferClubSearch('');
+                            setTransferDestId('');
+                            setTransferJersey('');
+                          }}
+                          title="Transferir para outro clube"
+                          aria-label={`Transferir ${row.nome_completo}`}
+                          className="rounded-[2px] p-1 text-[#333] hover:bg-[#b8d8f5]"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDuplicateTarget(row);
+                            setDuplicateName(`${row.nome_completo} II`);
+                            setDuplicateKeepClub(true);
+                          }}
+                          title="Duplicar / clonar jogador"
+                          aria-label={`Duplicar ${row.nome_completo}`}
+                          className="rounded-[2px] p-1 text-[#333] hover:bg-[#b8d8f5]"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setDeleteTarget(row);
                           }}
                           title="Excluir jogador"
@@ -745,6 +1172,8 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
           </button>
         </div>
       </div>
+        </>
+      )}
 
       {drawerPlayer && (
         <PlayerDrawer
@@ -790,6 +1219,390 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
                   className="border border-[#991b1b] bg-[#dc2626] px-4 py-1 text-[12px] text-white hover:bg-[#b91c1c] disabled:opacity-50"
                 >
                   {deleting ? 'Excluindo...' : 'Excluir'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Criar jogador manualmente */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Novo jogador"
+        >
+          <div className="w-full max-w-lg border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              <span>Novo jogador (criação manual)</span>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="px-1.5 text-[#555] hover:bg-[#e81123] hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+            <div className="space-y-3 p-4 text-[12px]">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Nome</label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={createForm.firstname}
+                    onChange={(e) => setCreateForm({ ...createForm, firstname: e.target.value })}
+                    placeholder="Ex: Lucas"
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Sobrenome</label>
+                  <input
+                    type="text"
+                    value={createForm.lastname}
+                    onChange={(e) => setCreateForm({ ...createForm, lastname: e.target.value })}
+                    placeholder="Ex: Silva"
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Apelido (opc.)</label>
+                  <input
+                    type="text"
+                    value={createForm.commonname}
+                    onChange={(e) => setCreateForm({ ...createForm, commonname: e.target.value })}
+                    placeholder="Ex: Luquinhas"
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Nacionalidade</label>
+                  <select
+                    value={createForm.nationality}
+                    onChange={(e) => setCreateForm({ ...createForm, nationality: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  >
+                    {nations.length === 0 ? (
+                      <option value="54">Brasil (54)</option>
+                    ) : (
+                      nations.map((n) => (
+                        <option key={n.nationid} value={n.nationid}>
+                          {n.nationname}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Posição</label>
+                  <select
+                    value={createForm.preferredposition1}
+                    onChange={(e) =>
+                      setCreateForm({ ...createForm, preferredposition1: e.target.value })
+                    }
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  >
+                    {POSITION_FULL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Pé preferido</label>
+                  <select
+                    value={createForm.preferredfoot}
+                    onChange={(e) =>
+                      setCreateForm({ ...createForm, preferredfoot: e.target.value })
+                    }
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  >
+                    <option value="1">Direito</option>
+                    <option value="2">Esquerdo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-5 gap-2">
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Idade</label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={42}
+                    value={createForm.idade}
+                    onChange={(e) => setCreateForm({ ...createForm, idade: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">OVR</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={createForm.overallrating}
+                    onChange={(e) =>
+                      setCreateForm({ ...createForm, overallrating: e.target.value })
+                    }
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">POT</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={createForm.potential}
+                    onChange={(e) => setCreateForm({ ...createForm, potential: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Alt (cm)</label>
+                  <input
+                    type="number"
+                    min={150}
+                    max={210}
+                    value={createForm.height}
+                    onChange={(e) => setCreateForm({ ...createForm, height: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Peso (kg)</label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={120}
+                    value={createForm.weight}
+                    onChange={(e) => setCreateForm({ ...createForm, weight: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+              </div>
+
+              <fieldset className="space-y-2 border border-[#c5cbd3] p-2.5">
+                <legend className="px-1 text-[11px] font-semibold text-[#333]">
+                  Clube inicial (opcional)
+                </legend>
+                <input
+                  type="text"
+                  value={createClubSearch}
+                  onChange={(e) => setCreateClubSearch(e.target.value)}
+                  placeholder="Filtrar clube por nome ou ID..."
+                  className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                />
+                <div className="grid grid-cols-[1fr_84px] gap-2">
+                  <select
+                    value={createForm.teamid}
+                    onChange={(e) => setCreateForm({ ...createForm, teamid: e.target.value })}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  >
+                    <option value="">Sem clube (agente livre)</option>
+                    {createClubs.map((c) => (
+                      <option key={c.teamid} value={c.teamid}>
+                        {c.teamname} ({c.league_name})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    disabled={!createForm.teamid}
+                    value={createForm.jerseynumber}
+                    onChange={(e) =>
+                      setCreateForm({ ...createForm, jerseynumber: e.target.value })
+                    }
+                    placeholder="Camisa"
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7] disabled:bg-[#eceff2]"
+                  />
+                </div>
+              </fieldset>
+
+              <div className="flex justify-end gap-2 border-t border-[#d0d5db] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  disabled={creatingPlayer}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateManualPlayer}
+                  disabled={creatingPlayer}
+                  className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+                >
+                  {creatingPlayer ? 'Criando...' : 'Criar jogador'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Duplicar / clonar jogador */}
+      {duplicateTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Duplicar jogador"
+        >
+          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              <span>Duplicar jogador</span>
+              <button
+                type="button"
+                onClick={() => setDuplicateTarget(null)}
+                className="px-1.5 text-[#555] hover:bg-[#e81123] hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+            <div className="space-y-3 p-4 text-[12px]">
+              <p className="text-[#333]">
+                Cria uma cópia completa de <strong>{duplicateTarget.nome_completo}</strong> (ID{' '}
+                <span className="font-mono">{duplicateTarget.playerid}</span>) com todos os
+                atributos e um novo ID seguro.
+              </p>
+              <div>
+                <label className="mb-1 block font-medium text-[#222]">
+                  Nome / apelido do clone
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={duplicateName}
+                  onChange={(e) => setDuplicateName(e.target.value)}
+                  placeholder={`${duplicateTarget.nome_completo} II`}
+                  className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-[#222]">
+                <input
+                  type="checkbox"
+                  checked={duplicateKeepClub}
+                  onChange={(e) => setDuplicateKeepClub(e.target.checked)}
+                />
+                Manter no mesmo clube atual ({duplicateTarget.time_principal || 'Sem clube'})
+              </label>
+              <div className="flex justify-end gap-2 border-t border-[#d0d5db] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setDuplicateTarget(null)}
+                  disabled={duplicating}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDuplicate}
+                  disabled={duplicating}
+                  className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+                >
+                  {duplicating ? 'Duplicando...' : 'Duplicar'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Transferência rápida */}
+      {transferTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Transferir jogador"
+        >
+          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              <span>Transferir jogador</span>
+              <button
+                type="button"
+                onClick={() => setTransferTarget(null)}
+                className="px-1.5 text-[#555] hover:bg-[#e81123] hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+            <div className="space-y-3 p-4 text-[12px]">
+              <div className="border border-[#c5cbd3] bg-white px-2.5 py-2">
+                <div className="font-semibold text-[#111]">{transferTarget.nome_completo}</div>
+                <div className="text-[11px] text-[#555]">
+                  Clube atual: <strong>{transferTarget.time_principal || 'Sem clube'}</strong> · OVR{' '}
+                  {transferTarget.overallrating}
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[#222]">Buscar clube de destino</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={transferClubSearch}
+                  onChange={(e) => setTransferClubSearch(e.target.value)}
+                  placeholder="Digite o nome ou ID do clube..."
+                  className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                />
+              </div>
+              <div className="grid grid-cols-[1fr_92px] gap-2">
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Clube de destino</label>
+                  <select
+                    value={transferDestId}
+                    onChange={(e) => setTransferDestId(e.target.value)}
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 outline-none focus:border-[#0078d7]"
+                  >
+                    <option value="">Selecione um clube...</option>
+                    {transferClubs.map((c) => (
+                      <option key={c.teamid} value={c.teamid}>
+                        {c.teamname} ({c.league_name})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-[#222]">Camisa (opc.)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={transferJersey}
+                    onChange={(e) => setTransferJersey(e.target.value)}
+                    placeholder="Auto"
+                    className="h-7 w-full border border-[#adadad] bg-white px-2 text-center font-mono outline-none focus:border-[#0078d7]"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-[#d0d5db] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setTransferTarget(null)}
+                  disabled={transferring}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmQuickTransfer}
+                  disabled={transferring || !transferDestId}
+                  className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+                >
+                  {transferring ? 'Transferindo...' : 'Confirmar transferência'}
                 </button>
               </div>
             </div>

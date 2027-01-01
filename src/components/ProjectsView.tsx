@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { FolderOpen, Plus } from 'lucide-react';
-import { api, ApiError, type ProjectSummary } from '../services/api';
+import { Folder, FolderOpen, Plus, Search, Trash2 } from 'lucide-react';
+import { api, ApiError, type DetectedFifaInstall, type ProjectSummary } from '../services/api';
 
 interface ProjectsViewProps {
   projects: ProjectSummary[];
   activeProjectId: string | null;
   onSelectProject: (id: string) => void;
   onCreated: (id: string, total: number) => void;
+  onDeleted: (id: string, nome: string) => void;
   onNotify: (kind: 'success' | 'error', message: string) => void;
 }
 
@@ -15,12 +16,128 @@ export function ProjectsView({
   activeProjectId,
   onSelectProject,
   onCreated,
+  onDeleted,
   onNotify,
 }: ProjectsViewProps) {
   const [nome, setNome] = useState('');
   const [fifaPath, setFifaPath] = useState('C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db.db');
   const [metaPath, setMetaPath] = useState('C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db-meta.xml');
   const [creating, setCreating] = useState(false);
+
+  const [detecting, setDetecting] = useState(false);
+  const [detectedList, setDetectedList] = useState<DetectedFifaInstall[] | null>(null);
+  const [detectNote, setDetectNote] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState<'db' | 'xml' | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const applyInstall = (inst: DetectedFifaInstall) => {
+    setFifaPath(inst.fifa_path);
+    if (inst.meta_path) {
+      setMetaPath(inst.meta_path);
+    }
+    setDetectNote(
+      inst.meta_exists
+        ? `Instalação selecionada: ${inst.install_dir}`
+        : `Banco encontrado em ${inst.db_dir}, mas fifa_ng_db-meta.xml não foi achado nessa pasta.`,
+    );
+    onNotify('success', `Caminhos preenchidos a partir de ${inst.install_dir}`);
+  };
+
+  const handleDetect = async () => {
+    setDetecting(true);
+    setDetectNote(null);
+    setDetectedList(null);
+    try {
+      const res = await api.detectFifa14();
+      setDetectedList(res.installs);
+      if (res.installs.length === 1) {
+        applyInstall(res.installs[0]);
+      } else if (res.installs.length > 1) {
+        setDetectNote(`${res.installs.length} instalações encontradas. Escolha uma abaixo.`);
+      } else if (!res.is_windows) {
+        setDetectNote(
+          'A detecção automática funciona no Windows (.exe ou servidor local). Use o campo manual aqui na prévia.',
+        );
+      } else {
+        setDetectNote(
+          'Nenhuma instalação encontrada nos caminhos padrão. Clique em "Procurar..." ao lado do fifa_ng_db.db.',
+        );
+      }
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao procurar o FIFA 14.');
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  const handleBrowse = async (kind: 'db' | 'xml') => {
+    setBrowsing(kind);
+    try {
+      const res = await api.browseFile({
+        kind,
+        initial_dir: kind === 'db' ? fifaPath.trim() : metaPath.trim() || fifaPath.trim(),
+      });
+      if (res.unsupported) {
+        onNotify('error', res.mensagem || 'Seletor nativo indisponível neste ambiente.');
+        return;
+      }
+      if (res.cancelled || !res.path) return;
+      if (kind === 'db') {
+        setFifaPath(res.path);
+        if (res.meta_path) {
+          setMetaPath(res.meta_path);
+          onNotify('success', 'Arquivo fifa_ng_db.db e fifa_ng_db-meta.xml preenchidos automaticamente.');
+        } else {
+          onNotify('success', 'Arquivo fifa_ng_db.db selecionado.');
+        }
+      } else {
+        setMetaPath(res.path);
+        onNotify('success', 'Arquivo fifa_ng_db-meta.xml selecionado.');
+      }
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao abrir seletor de arquivo.');
+    } finally {
+      setBrowsing(null);
+    }
+  };
+
+  const handleOpenFolder = async (
+    target: 'projects' | 'backups' | 'exports' | 'documents_fifa' | 'project_assets',
+    projectId?: string,
+  ) => {
+    try {
+      const res = await api.openFolder({ target, project_id: projectId });
+      if (res.opened) {
+        onNotify('success', `Pasta aberta no Explorador: ${res.path}`);
+      } else {
+        try {
+          await navigator.clipboard.writeText(res.path);
+          onNotify('success', `Abertura direta só no Windows. Caminho copiado: ${res.path}`);
+        } catch {
+          onNotify('success', `${res.mensagem || 'Caminho da pasta:'} ${res.path}`);
+        }
+      }
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Pasta ainda não encontrada neste PC.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await api.deleteProject(deleteTarget.id);
+      const removed = deleteTarget;
+      setDeleteTarget(null);
+      onDeleted(removed.id, removed.nome);
+    } catch (err) {
+      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao excluir projeto.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -46,8 +163,48 @@ export function ProjectsView({
 
   return (
     <div className="mx-auto w-full max-w-4xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
-      <div className="border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2 text-[13px] font-semibold text-[#1a1f26]">
-        Gerenciador de Projetos — FIFA 14 Studio
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
+        <span className="text-[13px] font-semibold text-[#1a1f26]">
+          Gerenciador de Projetos — FIFA 14 Studio
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenFolder('projects')}
+            className="inline-flex h-6 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+            title="Abrir pasta onde os projetos isolados ficam salvos"
+          >
+            <Folder className="h-3 w-3" />
+            Projetos
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenFolder('backups')}
+            className="inline-flex h-6 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+            title="Abrir pasta de backups automáticos"
+          >
+            <Folder className="h-3 w-3" />
+            Backups
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenFolder('exports')}
+            className="inline-flex h-6 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+            title="Abrir pasta de arquivos exportados"
+          >
+            <Folder className="h-3 w-3" />
+            Exportados
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenFolder('documents_fifa')}
+            className="inline-flex h-6 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+            title="Abrir Documentos/FIFA 14 no Explorador do Windows"
+          >
+            <Folder className="h-3 w-3" />
+            Documentos / FIFA 14
+          </button>
+        </div>
       </div>
 
       <div className="space-y-4 bg-white p-4">
@@ -68,7 +225,7 @@ export function ProjectsView({
                     <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
                     <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">ID</th>
                     <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Banco original</th>
-                    <th className="w-24 border-b border-[#c8cdd3] px-2 py-1.5 text-center">Abrir</th>
+                    <th className="w-48 border-b border-[#c8cdd3] px-2 py-1.5 text-center">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -95,14 +252,34 @@ export function ProjectsView({
                           {p.fifa_path || '-'}
                         </td>
                         <td className="border-b border-[#e2e6ea] px-2 py-1 text-center">
-                          <button
-                            type="button"
-                            onClick={() => onSelectProject(p.id)}
-                            className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2.5 py-0.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
-                          >
-                            <FolderOpen className="h-3 w-3" />
-                            Abrir
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onSelectProject(p.id)}
+                              className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 py-0.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                            >
+                              <FolderOpen className="h-3 w-3" />
+                              Abrir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenFolder('project_assets', p.id)}
+                              title="Abrir pasta de kits e logos deste projeto"
+                              className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 py-0.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                            >
+                              <Folder className="h-3 w-3" />
+                              Pasta
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(p)}
+                              title="Excluir este projeto isolado (o jogo original não é alterado)"
+                              className="inline-flex items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2 py-0.5 text-[11px] text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Excluir
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -118,39 +295,101 @@ export function ProjectsView({
             Criar novo projeto (cópia isolada)
           </legend>
           <form onSubmit={handleCreate} className="mt-1 space-y-3">
-            <label className="block text-[11px] text-[#333]">
-              Nome do projeto
-              <input
-                type="text"
-                value={nome}
-                onChange={(e) => setNome(e.target.value)}
-                placeholder="ex: Brasileirão 2014 Atualizado"
-                className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] text-[#111] outline-none focus:border-[#0078d7]"
-              />
-            </label>
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <label className="min-w-[220px] flex-1 text-[11px] text-[#333]">
+                Nome do projeto
+                <input
+                  type="text"
+                  value={nome}
+                  onChange={(e) => setNome(e.target.value)}
+                  placeholder="ex: Brasileirão 2014 Atualizado"
+                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] text-[#111] outline-none focus:border-[#0078d7]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleDetect}
+                disabled={detecting}
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 border border-[#0078d7] bg-[#e5f1fb] px-3 text-[12px] font-medium text-[#003c74] hover:bg-[#cce4f7] disabled:opacity-50"
+              >
+                <Search className="h-3.5 w-3.5" />
+                {detecting ? 'Procurando FIFA 14...' : 'Detectar FIFA 14'}
+              </button>
+            </div>
+
+            {detectNote && (
+              <div className="border border-[#b4cce2] bg-[#f0f7fe] px-2.5 py-1.5 text-[11px] text-[#003c74]">
+                {detectNote}
+              </div>
+            )}
+
+            {detectedList && detectedList.length > 1 && (
+              <div className="space-y-1 border border-[#b9c2cc] bg-[#f8f9fa] p-2">
+                <div className="text-[11px] font-semibold text-[#333]">
+                  Instalações encontradas:
+                </div>
+                {detectedList.map((inst) => (
+                  <div
+                    key={inst.fifa_path}
+                    className="flex flex-wrap items-center justify-between gap-2 border border-[#d8dde3] bg-white px-2 py-1"
+                  >
+                    <span className="truncate font-mono text-[11px] text-[#222]">
+                      {inst.fifa_path}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => applyInstall(inst)}
+                      className="border border-[#adadad] bg-[#e1e1e1] px-2.5 py-0.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                    >
+                      Usar esta
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <label className="block text-[11px] text-[#333]">
                 Caminho do fifa_ng_db.db
-                <input
-                  type="text"
-                  value={fifaPath}
-                  onChange={(e) => setFifaPath(e.target.value)}
-                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
-                />
+                <div className="mt-1 flex gap-1">
+                  <input
+                    type="text"
+                    value={fifaPath}
+                    onChange={(e) => setFifaPath(e.target.value)}
+                    className="h-7 min-w-0 flex-1 border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
+                  />
+                  <button
+                    type="button"
+                    disabled={browsing !== null}
+                    onClick={() => handleBrowse('db')}
+                    className="h-7 shrink-0 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                  >
+                    {browsing === 'db' ? '...' : 'Procurar...'}
+                  </button>
+                </div>
               </label>
               <label className="block text-[11px] text-[#333]">
                 Caminho do fifa_ng_db-meta.xml
-                <input
-                  type="text"
-                  value={metaPath}
-                  onChange={(e) => setMetaPath(e.target.value)}
-                  className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
-                />
+                <div className="mt-1 flex gap-1">
+                  <input
+                    type="text"
+                    value={metaPath}
+                    onChange={(e) => setMetaPath(e.target.value)}
+                    className="h-7 min-w-0 flex-1 border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
+                  />
+                  <button
+                    type="button"
+                    disabled={browsing !== null}
+                    onClick={() => handleBrowse('xml')}
+                    className="h-7 shrink-0 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                  >
+                    {browsing === 'xml' ? '...' : 'Procurar...'}
+                  </button>
+                </div>
               </label>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <span className="text-[11px] text-[#555]">
                 O arquivo original do jogo nunca é modificado durante a edição.
               </span>
@@ -166,6 +405,51 @@ export function ProjectsView({
           </form>
         </fieldset>
       </div>
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar exclusão do projeto"
+        >
+          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              Excluir projeto
+            </div>
+            <div className="space-y-2 p-4 text-[12px] leading-relaxed text-[#222]">
+              <p>
+                Tem certeza que deseja excluir o projeto{' '}
+                <strong>{deleteTarget.nome}</strong>?
+              </p>
+              <p className="text-[#495057]">
+                Apenas a cópia isolada do projeto (SQLite, logos e kits salvos) será apagada. Os
+                arquivos originais do seu FIFA 14 e seus backups de patch{' '}
+                <strong>não serão tocados</strong>.
+              </p>
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleConfirmDelete}
+                  className="border border-[#991b1b] bg-[#dc2626] px-4 py-1 font-medium text-white hover:bg-[#b91c1c] disabled:opacity-50"
+                >
+                  {deleting ? 'Excluindo...' : 'Excluir projeto'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

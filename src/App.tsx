@@ -9,24 +9,31 @@ import {
   Copy,
   FileSpreadsheet,
   FolderOpen,
+  HardDriveUpload,
+  History,
   RefreshCw,
   Shield,
   ShieldCheck,
   Trophy,
+  Undo2,
   UserPlus,
   Users,
 } from 'lucide-react';
 import { ClubsView } from './components/ClubsView';
 import { CsvImportView } from './components/CsvImportView';
 import { GeneratorView } from './components/GeneratorView';
+import { HistoryView } from './components/HistoryView';
 import { LeaguesView } from './components/LeaguesView';
+import { PatchView } from './components/PatchView';
 import { PlayersView } from './components/PlayersView';
 import { ProjectsView } from './components/ProjectsView';
 import { ValidationView } from './components/ValidationView';
-import { api, type ProjectSummary } from './services/api';
+import { api, ApiError, type ProjectSummary, type UndoEntry } from './services/api';
 
-type Tab = 'players' | 'leagues' | 'clubs' | 'generator' | 'csv' | 'validation' | 'projects';
-type MenuId = 'arquivo' | 'ferramentas' | 'projeto' | 'ajuda' | null;
+type Tab = 'players' | 'leagues' | 'clubs' | 'generator' | 'csv' | 'validation' | 'patch' | 'history' | 'projects';
+type MenuId = 'arquivo' | 'ferramentas' | 'patch' | 'projeto' | 'ajuda' | null;
+
+const LAST_PROJECT_STORAGE_KEY = 'fifa14_studio_last_project';
 
 const TOOLBAR_ITEMS: Array<{
   id: Tab;
@@ -42,6 +49,8 @@ const TOOLBAR_ITEMS: Array<{
   { id: 'generator', label: 'Gerar', title: 'Geração procedural de jogadores (Ctrl+5)', icon: UserPlus, requiresProject: true },
   { id: 'csv', label: 'CSV', title: 'Importação em massa via CSV (Ctrl+6)', icon: FileSpreadsheet, requiresProject: true },
   { id: 'validation', label: 'Validar', title: 'Validar integridade do banco (F5)', icon: ShieldCheck, requiresProject: true },
+  { id: 'patch', label: 'Patch', title: 'Aplicar patch seguro no FIFA 14 / Backup (Ctrl+8)', icon: HardDriveUpload, requiresProject: true },
+  { id: 'history', label: 'Histórico', title: 'Histórico de alterações e Desfazer (Ctrl+9)', icon: History, requiresProject: true },
 ];
 
 const LOCAL_START_STEPS = [
@@ -69,6 +78,9 @@ export default function App() {
   const [validationRunKey, setValidationRunKey] = useState(0);
   const [selectedLeagueForClubs, setSelectedLeagueForClubs] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [undoCount, setUndoCount] = useState(0);
+  const [nextUndo, setNextUndo] = useState<UndoEntry | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'info' | 'success' | 'error'; text: string }>({
     kind: 'info',
     text: 'Pronto',
@@ -76,9 +88,65 @@ export default function App() {
 
   const menuBarRef = useRef<HTMLDivElement | null>(null);
 
-  const notify = useCallback((kind: 'success' | 'error', message: string) => {
-    setStatusMessage({ kind, text: message });
+  const refreshUndoState = useCallback(async (projectId: string | null) => {
+    if (!projectId) {
+      setUndoCount(0);
+      setNextUndo(null);
+      return;
+    }
+    try {
+      const res = await api.getHistory(projectId, { limit: 1 });
+      setUndoCount(res.undo_count);
+      setNextUndo(res.next_undo);
+    } catch {
+      // silencioso
+    }
   }, []);
+
+  useEffect(() => {
+    refreshUndoState(activeProjectId);
+    try {
+      if (activeProjectId) {
+        window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, activeProjectId);
+      }
+    } catch {
+      // localStorage indisponível
+    }
+  }, [activeProjectId, refreshUndoState]);
+
+  const notify = useCallback(
+    (kind: 'success' | 'error', message: string) => {
+      setStatusMessage({ kind, text: message });
+      if (kind === 'success' && activeProjectId) {
+        refreshUndoState(activeProjectId);
+      }
+    },
+    [activeProjectId, refreshUndoState],
+  );
+
+  const triggerUndo = useCallback(async () => {
+    setOpenMenu(null);
+    if (!activeProjectId || undoBusy) return;
+    if (undoCount === 0) {
+      setStatusMessage({ kind: 'info', text: 'Nenhuma alteração disponível para desfazer.' });
+      return;
+    }
+    setUndoBusy(true);
+    try {
+      const res = await api.undoLast(activeProjectId);
+      setUndoCount(res.undo_count);
+      setNextUndo(res.next_undo);
+      setPlayersRefreshKey((k) => k + 1);
+      setStatusMessage({ kind: 'success', text: `Desfeito: ${res.summary}` });
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Erro ao desfazer última alteração.',
+      });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [activeProjectId, undoBusy, undoCount]);
 
   const triggerValidation = useCallback(() => {
     setOpenMenu(null);
@@ -142,6 +210,21 @@ export default function App() {
         return;
       }
 
+      if (key === 'z' && !e.shiftKey) {
+        const el = document.activeElement as HTMLElement | null;
+        const isTyping =
+          el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable);
+        if (!isTyping && backendStatus === 'online' && activeProjectId) {
+          e.preventDefault();
+          triggerUndo();
+        }
+        return;
+      }
+
       if (backendStatus === 'online' && activeProjectId) {
         const quickTabs: Record<string, Tab> = {
           '1': 'projects',
@@ -151,6 +234,8 @@ export default function App() {
           '5': 'generator',
           '6': 'csv',
           '7': 'validation',
+          '8': 'patch',
+          '9': 'history',
         };
         if (quickTabs[key]) {
           e.preventDefault();
@@ -162,7 +247,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [backendStatus, activeProjectId, openMenu, showAbout, triggerSave, triggerValidation]);
+  }, [backendStatus, activeProjectId, openMenu, showAbout, triggerSave, triggerValidation, triggerUndo]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -182,13 +267,21 @@ export default function App() {
       const list = await api.listProjects();
       setProjects(list);
       setBackendStatus('online');
+      let savedId: string | null = null;
+      try {
+        savedId = window.localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+      } catch {
+        savedId = null;
+      }
+      const nextProject =
+        (savedId ? list.find((p) => p.id === savedId) : undefined) ?? (list.length > 0 ? list[0] : undefined);
       setActiveProjectId((prev) => {
         if (prev && list.some((p) => p.id === prev)) return prev;
-        return list.length > 0 ? list[0].id : null;
+        return nextProject ? nextProject.id : null;
       });
-      if (list.length > 0) {
+      if (nextProject) {
         setTab((prev) => (prev === 'projects' ? 'players' : prev));
-        setStatusMessage({ kind: 'info', text: `Projeto carregado: ${list[0].nome}` });
+        setStatusMessage({ kind: 'info', text: `Projeto carregado: ${nextProject.nome}` });
       } else {
         setTab('projects');
         setStatusMessage({ kind: 'info', text: 'Nenhum projeto aberto' });
@@ -217,6 +310,39 @@ export default function App() {
   const navigate = (next: Tab) => {
     setOpenMenu(null);
     setTab(next);
+  };
+
+  const openFolderShortcut = async (
+    target: 'projects' | 'backups' | 'exports' | 'documents_fifa',
+  ) => {
+    setOpenMenu(null);
+    try {
+      const res = await api.openFolder({
+        target,
+        project_id: target === 'backups' && activeProjectId ? activeProjectId : undefined,
+      });
+      if (res.opened) {
+        setStatusMessage({ kind: 'success', text: `Pasta aberta no Explorador: ${res.path}` });
+      } else {
+        try {
+          await navigator.clipboard.writeText(res.path);
+          setStatusMessage({
+            kind: 'success',
+            text: `Abertura direta só no Windows. Caminho copiado: ${res.path}`,
+          });
+        } catch {
+          setStatusMessage({
+            kind: 'info',
+            text: `${res.mensagem || 'Pasta:'} ${res.path}`,
+          });
+        }
+      }
+    } catch (err) {
+      setStatusMessage({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : 'Pasta ainda não encontrada neste computador.',
+      });
+    }
   };
 
   const renderMenuButton = (id: Exclude<MenuId, null>, label: string, children: React.ReactNode) => (
@@ -354,7 +480,25 @@ export default function App() {
               className={menuItemClass}
             >
               <span>Importar CSV...</span>
-              <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+4</span>
+              <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+6</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId || undoCount === 0 || undoBusy}
+              onClick={triggerUndo}
+              className={menuItemClass}
+            >
+              <span>Desfazer última ação</span>
+              <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+Z</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={() => navigate('history')}
+              className={menuItemClass}
+            >
+              <span>Histórico de alterações</span>
+              <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+9</span>
             </button>
             <div className="my-1 border-t border-[#d8dde3]" />
             <button
@@ -434,6 +578,31 @@ export default function App() {
         )}
 
         {renderMenuButton(
+          'patch',
+          'Patch',
+          <>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={() => navigate('patch')}
+              className={menuItemClass}
+            >
+              <span>Aplicar / Exportar Patch...</span>
+              <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+8</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={triggerValidation}
+              className={menuItemClass}
+            >
+              <span>Validar antes de exportar</span>
+              <span className="ml-6 font-mono text-[11px] opacity-70">F5</span>
+            </button>
+          </>,
+        )}
+
+        {renderMenuButton(
           'projeto',
           'Projeto',
           <>
@@ -457,6 +626,35 @@ export default function App() {
                 </button>
               ))
             )}
+            <div className="my-1 border-t border-[#d8dde3]" />
+            <button
+              type="button"
+              onClick={() => openFolderShortcut('projects')}
+              className={menuItemClass}
+            >
+              Abrir pasta de Projetos
+            </button>
+            <button
+              type="button"
+              onClick={() => openFolderShortcut('backups')}
+              className={menuItemClass}
+            >
+              Abrir pasta de Backups
+            </button>
+            <button
+              type="button"
+              onClick={() => openFolderShortcut('exports')}
+              className={menuItemClass}
+            >
+              Abrir pasta de Exportados
+            </button>
+            <button
+              type="button"
+              onClick={() => openFolderShortcut('documents_fifa')}
+              className={menuItemClass}
+            >
+              Abrir Documentos / FIFA 14
+            </button>
           </>,
         )}
 
@@ -513,6 +711,32 @@ export default function App() {
               </div>
             );
           })}
+          <div className="mx-1.5 h-10 w-px bg-[#c8cdd3]" aria-hidden="true" />
+          <button
+            type="button"
+            disabled={!activeProjectId || undoCount === 0 || undoBusy}
+            title={
+              nextUndo
+                ? `Desfazer: ${nextUndo.summary} (Ctrl+Z)`
+                : 'Nenhuma alteração disponível para desfazer (Ctrl+Z)'
+            }
+            onClick={triggerUndo}
+            className={`relative flex min-w-[68px] shrink-0 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2.5 py-1.5 text-[11px] transition-colors ${
+              !activeProjectId || undoCount === 0 || undoBusy
+                ? 'cursor-not-allowed border-transparent text-[#98a0aa]'
+                : 'border-transparent text-[#24292f] hover:border-[#b4cce2] hover:bg-[#e8f2fc]'
+            }`}
+          >
+            <Undo2
+              className={`h-6 w-6 stroke-[1.6] ${
+                !activeProjectId || undoCount === 0 || undoBusy
+                  ? 'text-[#aeb5be]'
+                  : 'text-[#005a9e]'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Desfazer{undoCount > 0 ? ` (${undoCount})` : ''}</span>
+          </button>
         </div>
 
         {/* Seletor discreto do projeto ativo */}
@@ -550,7 +774,7 @@ export default function App() {
       {/* Área principal de trabalho */}
       <main
         className={`flex min-h-0 flex-1 flex-col overflow-auto ${
-          activeProjectId && (tab === 'players' || tab === 'leagues' || tab === 'clubs')
+          activeProjectId && (tab === 'players' || tab === 'leagues' || tab === 'clubs' || tab === 'history')
             ? 'bg-[#f0f2f5] p-2'
             : 'bg-[#8ec5f0]/55 p-4'
         }`}
@@ -572,6 +796,25 @@ export default function App() {
               setTab('players');
               notify('success', `Projeto criado com ${total.toLocaleString('pt-BR')} jogadores.`);
             }}
+            onDeleted={async (id, nome) => {
+              const list = await api.listProjects();
+              setProjects(list);
+              if (activeProjectId === id) {
+                const nextId = list.length > 0 ? list[0].id : null;
+                setActiveProjectId(nextId);
+                try {
+                  if (nextId) {
+                    window.localStorage.setItem(LAST_PROJECT_STORAGE_KEY, nextId);
+                  } else {
+                    window.localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
+                  }
+                } catch {
+                  // ignorar
+                }
+                setTab('projects');
+              }
+              notify('success', `Projeto "${nome}" excluído com segurança (FIFA 14 original intacto).`);
+            }}
             onNotify={notify}
           />
         ) : tab === 'players' ? (
@@ -583,7 +826,7 @@ export default function App() {
           />
         ) : tab === 'leagues' ? (
           <LeaguesView
-            key={activeProjectId}
+            key={`${activeProjectId}-${playersRefreshKey}`}
             projectId={activeProjectId}
             onNotify={notify}
             onOpenLeagueClubs={(leagueId) => {
@@ -593,7 +836,7 @@ export default function App() {
           />
         ) : tab === 'clubs' ? (
           <ClubsView
-            key={activeProjectId}
+            key={`${activeProjectId}-${playersRefreshKey}`}
             projectId={activeProjectId}
             initialLeagueId={selectedLeagueForClubs}
             onNotify={notify}
@@ -612,6 +855,24 @@ export default function App() {
             projectId={activeProjectId}
             onNotify={notify}
             onImported={() => setPlayersRefreshKey((k) => k + 1)}
+          />
+        ) : tab === 'patch' ? (
+          <PatchView
+            key={`${activeProjectId}-${playersRefreshKey}`}
+            projectId={activeProjectId}
+            onNotify={notify}
+            onApplied={() => setPlayersRefreshKey((k) => k + 1)}
+          />
+        ) : tab === 'history' ? (
+          <HistoryView
+            key={`${activeProjectId}-${playersRefreshKey}`}
+            projectId={activeProjectId}
+            onNotify={notify}
+            onUndone={(_summary, count, next) => {
+              setUndoCount(count);
+              setNextUndo(next);
+              setPlayersRefreshKey((k) => k + 1);
+            }}
           />
         ) : (
           <ValidationView
