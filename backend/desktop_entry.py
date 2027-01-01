@@ -94,7 +94,14 @@ def main() -> None:
         min_size=(960, 620),
         background_color="#f0f0f0",
     )
-    webview.start()
+    import inspect
+
+    _icon_path = _BASE_DIR / "assets" / "icon.ico"
+    _start_kwargs: dict[str, object] = {}
+    if _icon_path.is_file() and "icon" in inspect.signature(webview.start).parameters:
+        _start_kwargs["icon"] = str(_icon_path)
+
+    webview.start(**_start_kwargs)
 
     server.should_exit = True
     server_thread.join(timeout=2.0)

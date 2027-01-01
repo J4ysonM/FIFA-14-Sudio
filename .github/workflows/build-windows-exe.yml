@@ -45,7 +45,9 @@ jobs:
           pyinstaller --onefile --noconsole --clean `
             --paths . `
             --name "FIFA-14-Studio" `
+            --icon "assets/icon.ico" `
             --distpath release `
+            --add-data "assets/icon.ico;assets" `
             --add-data "backend/app/db/schema.sql;backend/app/db" `
             --add-data "dist;dist" `
             --add-data "scripts/t3db_worker;scripts/t3db_worker" `

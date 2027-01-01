@@ -659,11 +659,22 @@ export default function App() {
                 ×
               </button>
             </div>
-            <div className="space-y-2 p-4 text-[12px] text-[#222]">
-              <p className="text-[14px] font-semibold">FIFA 14 Studio v{apiVersion}</p>
+            <div className="space-y-3 p-4 text-[12px] text-[#222]">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/app-logo.png"
+                  alt="Logo FIFA 14 Studio"
+                  className="h-14 w-14 shrink-0 object-contain"
+                />
+                <div>
+                  <p className="text-[14px] font-semibold">FIFA 14 Studio v{apiVersion}</p>
+                  <p className="text-[11px] text-[#555]">Editor para FIFA 14 (PC)</p>
+                </div>
+              </div>
               <p className="text-[#495057]">
-                Editor desktop para FIFA 14 (PC) com projetos SQLite isolados, validação de
-                integridade, importação CSV e geração procedural.
+                Editor desktop para FIFA 14 (PC) com projetos SQLite isolados, edição de jogadores,
+                ligas, clubes, uniformes, logos, validação de integridade, importação CSV e geração
+                procedural.
               </p>
               <div className="flex justify-end pt-3">
                 <button
