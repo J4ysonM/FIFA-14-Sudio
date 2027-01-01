@@ -202,6 +202,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
   // Uniforme selecionado
   const [activeKitType, setActiveKitType] = useState<KitType>('home');
   const [kitDraft, setKitDraft] = useState<ClubKit | null>(null);
+  const [gameKitFrame, setGameKitFrame] = useState(0);
   const [savingKit, setSavingKit] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
 
@@ -445,6 +446,21 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     if (kit) setKitDraft({ ...kit });
   }, [activeKitType, detail]);
 
+  useEffect(() => {
+    const frames = kitDraft?.game_frames ?? [];
+    if (frames.length === 0) {
+      setGameKitFrame(0);
+      return;
+    }
+    let best = frames[0];
+    for (const f of frames) {
+      if (f.width * f.height > best.width * best.height) {
+        best = f;
+      }
+    }
+    setGameKitFrame(best.index);
+  }, [kitDraft?.kit_type, kitDraft?.game_image_base_url, kitDraft?.game_frames]);
+
   const handleSaveClub = useCallback(async () => {
     if (!detail) return;
     const name = clubForm.teamname.trim();
@@ -561,9 +577,15 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     setUploadingImage(true);
     try {
       const res = await api.uploadClubLogo(projectId, detail.teamid, file);
-      setDetail((prev) => (prev ? { ...prev, has_logo: true, logo_url: res.logo_url } : prev));
+      setDetail((prev) =>
+        prev ? { ...prev, has_logo: true, has_custom_logo: true, logo_url: res.logo_url } : prev,
+      );
       setClubs((prev) =>
-        prev.map((c) => (c.teamid === detail.teamid ? { ...c, has_logo: true, logo_url: res.logo_url } : c)),
+        prev.map((c) =>
+          c.teamid === detail.teamid
+            ? { ...c, has_logo: true, has_custom_logo: true, logo_url: res.logo_url }
+            : c,
+        ),
       );
       onNotify('success', `Logo de "${detail.teamname}" atualizado.`);
     } catch (err) {
@@ -579,10 +601,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     setUploadingImage(true);
     try {
       await api.deleteClubLogo(projectId, detail.teamid);
-      setDetail((prev) => (prev ? { ...prev, has_logo: false, logo_url: null } : prev));
-      setClubs((prev) =>
-        prev.map((c) => (c.teamid === detail.teamid ? { ...c, has_logo: false, logo_url: null } : c)),
-      );
+      await Promise.all([loadClubDetail(detail.teamid), loadClubs()]);
       onNotify('success', `Logo customizado de "${detail.teamname}" removido.`);
     } catch (err) {
       onNotify('error', err instanceof ApiError ? err.message : 'Erro ao remover logo.');
@@ -661,17 +680,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     setUploadingImage(true);
     try {
       await api.deleteKitImage(projectId, detail.teamid, kitDraft.kit_type);
-      setDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              kits: prev.kits.map((k) =>
-                k.kit_type === kitDraft.kit_type ? { ...k, has_image: false, image_url: null } : k,
-              ),
-            }
-          : prev,
-      );
-      setKitDraft((prev) => (prev ? { ...prev, has_image: false, image_url: null } : prev));
+      await loadClubDetail(detail.teamid);
       onNotify('success', 'Textura customizada do uniforme removida.');
     } catch (err) {
       onNotify('error', err instanceof ApiError ? err.message : 'Erro ao remover imagem do uniforme.');
@@ -1143,7 +1152,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                           </button>
                           <button
                             type="button"
-                            disabled={uploadingImage || !detail.has_logo}
+                            disabled={uploadingImage || !(detail.has_custom_logo ?? detail.has_logo)}
                             onClick={handleLogoDelete}
                             title="Remover escudo customizado"
                             className="inline-flex h-5 items-center border border-[#adadad] bg-white px-1 text-[#b91c1c] hover:bg-[#fee2e2] disabled:opacity-40"
@@ -1728,34 +1737,103 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-[260px_1fr]">
-                    {/* Prévia visual */}
-                    <fieldset className="flex flex-col items-center justify-between gap-3 border border-[#c5cbd3] bg-[#f8f9fa] p-3">
-                      <legend className="px-1.5 text-[11px] font-semibold text-[#333]">
-                        Prévia ao vivo
-                      </legend>
-                      <KitPreviewSvg
-                        color1={kitDraft.color1}
-                        color2={kitDraft.color2}
-                        color3={kitDraft.color3}
-                        numberColor={kitDraft.number_color}
-                        pattern={kitDraft.pattern}
-                        collarType={kitDraft.collar_type}
-                        logoUrl={detail.logo_url}
-                      />
-                      {kitDraft.image_url && (
-                        <div className="w-full border border-[#c5cbd3] bg-white p-2 text-center">
-                          <p className="mb-1 text-[11px] font-medium text-[#333]">
-                            Textura customizada salva
-                          </p>
-                          <img
-                            src={kitDraft.image_url}
-                            alt={`Textura ${kitDraft.kit_type}`}
-                            className="mx-auto max-h-28 object-contain"
-                          />
-                        </div>
-                      )}
-                    </fieldset>
+                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-[290px_1fr]">
+                    {/* Prévia visual + Textura Real do FIFA 14 (.rx3) */}
+                    <div className="space-y-3">
+                      <fieldset className="flex flex-col items-center justify-between gap-3 border border-[#c5cbd3] bg-[#f8f9fa] p-3">
+                        <legend className="px-1.5 text-[11px] font-semibold text-[#333]">
+                          Prévia ao vivo
+                        </legend>
+                        <KitPreviewSvg
+                          color1={kitDraft.color1}
+                          color2={kitDraft.color2}
+                          color3={kitDraft.color3}
+                          numberColor={kitDraft.number_color}
+                          pattern={kitDraft.pattern}
+                          collarType={kitDraft.collar_type}
+                          logoUrl={detail.logo_url}
+                        />
+                        {kitDraft.image_url && (
+                          <div className="w-full border border-[#c5cbd3] bg-white p-2 text-center">
+                            <p className="mb-1 text-[11px] font-medium text-[#333]">
+                              Textura customizada salva
+                            </p>
+                            <img
+                              src={kitDraft.image_url}
+                              alt={`Textura ${kitDraft.kit_type}`}
+                              className="mx-auto max-h-28 object-contain"
+                            />
+                          </div>
+                        )}
+                      </fieldset>
+
+                      <fieldset className="space-y-2 border border-[#c5cbd3] bg-[#f8f9fa] p-2.5">
+                        <legend className="px-1.5 text-[11px] font-semibold text-[#333]">
+                          Texturas do FIFA 14 (.rx3)
+                        </legend>
+                        {kitDraft.has_game_kit && kitDraft.game_image_base_url ? (
+                          (() => {
+                            const frames = kitDraft.game_frames ?? [];
+                            const curIdx = Math.max(
+                              0,
+                              frames.findIndex((f) => f.index === gameKitFrame),
+                            );
+                            const activeFrame = frames[curIdx] ?? {
+                              index: gameKitFrame,
+                              width: 0,
+                              height: 0,
+                            };
+                            return (
+                              <>
+                                <div className="flex h-48 w-full items-center justify-center overflow-hidden border border-[#adb5bd] bg-[#e9ecef] p-1">
+                                  <img
+                                    src={`${kitDraft.game_image_base_url}&frame=${activeFrame.index}`}
+                                    alt={`Textura real FIFA 14 (${kitDraft.kit_type})`}
+                                    className="max-h-44 max-w-full object-contain"
+                                  />
+                                </div>
+                                <div className="flex items-center justify-between gap-1 text-[11px] text-[#333]">
+                                  <button
+                                    type="button"
+                                    disabled={frames.length <= 1 || curIdx <= 0}
+                                    onClick={() =>
+                                      setGameKitFrame(frames[Math.max(0, curIdx - 1)].index)
+                                    }
+                                    title="Imagem anterior no .rx3"
+                                    className="inline-flex h-6 w-6 items-center justify-center border border-[#adadad] bg-white hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-40"
+                                  >
+                                    <ChevronLeft className="h-3.5 w-3.5" />
+                                  </button>
+                                  <span className="truncate font-mono text-[10px]">
+                                    Imagem {curIdx + 1}/{Math.max(1, frames.length)}
+                                    {activeFrame.width > 0
+                                      ? ` (${activeFrame.width}×${activeFrame.height})`
+                                      : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={frames.length <= 1 || curIdx >= frames.length - 1}
+                                    onClick={() =>
+                                      setGameKitFrame(
+                                        frames[Math.min(frames.length - 1, curIdx + 1)].index,
+                                      )
+                                    }
+                                    title="Próxima imagem no .rx3"
+                                    className="inline-flex h-6 w-6 items-center justify-center border border-[#adadad] bg-white hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-40"
+                                  >
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <div className="flex h-28 items-center justify-center border border-dashed border-[#c5cbd3] bg-white px-3 text-center text-[11px] text-[#666]">
+                            Nenhuma textura .rx3 encontrada para este kit na pasta do FIFA 14.
+                          </div>
+                        )}
+                      </fieldset>
+                    </div>
 
                     {/* Controles de cores, estampa e imagem */}
                     <div className="space-y-4">

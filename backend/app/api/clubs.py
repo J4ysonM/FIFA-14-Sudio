@@ -35,6 +35,11 @@ from backend.app.services.clubs_service import (
     update_league,
     upsert_kit,
 )
+from backend.app.services.fifa14_assets import (
+    get_club_crest_png,
+    get_kit_texture_png,
+    get_league_logo_png,
+)
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_IMAGE_TYPES = {
@@ -209,12 +214,19 @@ def api_get_league_logo(
         raw_obj = {}
     key = "logo_256_file" if slot == "main" else "logo_banner_file"
     fname = raw_obj.get(key)
-    if not fname:
-        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Logo não encontrado."}])
-    target = _safe_asset_path(project_id, "leagues", str(fname))
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Arquivo ausente."}])
-    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+    if fname:
+        target = _safe_asset_path(project_id, "leagues", str(fname))
+        if target.is_file():
+            return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+    game_png = get_league_logo_png(conn, project_id, leagueid, slot)
+    if game_png is not None and game_png.is_file():
+        return FileResponse(
+            str(game_png),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Logo não encontrado."}])
 
 
 @router.delete("/leagues/{leagueid}/logo/{slot}")
@@ -382,18 +394,42 @@ def api_get_kit_image(
     project_id: str,
     teamid: int,
     kit_type: str,
+    frame: int = Query(0, ge=0, le=32),
+    source: str = Query("auto"),
     conn: sqlite3.Connection = Depends(get_project_db),
 ):
-    row = conn.execute(
-        "SELECT image_path FROM team_kits WHERE teamid = ? AND kit_type = ?",
-        (teamid, kit_type),
-    ).fetchone()
-    if row is None or not row["image_path"]:
-        raise HTTPException(status_code=404, detail=[{"campo": "kit", "mensagem": "Imagem não encontrada."}])
-    target = _safe_asset_path(project_id, "kits", row["image_path"])
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail=[{"campo": "kit", "mensagem": "Arquivo ausente."}])
-    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+    if kit_type not in KIT_TYPES:
+        raise HTTPException(status_code=404, detail=[{"campo": "kit_type", "mensagem": "Tipo inválido."}])
+    if source != "game":
+        row = conn.execute(
+            "SELECT image_path FROM team_kits WHERE teamid = ? AND kit_type = ?",
+            (teamid, kit_type),
+        ).fetchone()
+        if row is not None and row["image_path"]:
+            target = _safe_asset_path(project_id, "kits", row["image_path"])
+            if target.is_file():
+                return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+    if source != "custom":
+        trow = conn.execute("SELECT assetid FROM teams WHERE teamid = ?", (teamid,)).fetchone()
+        if trow is not None:
+            asset_id = int(trow["assetid"]) if trow["assetid"] is not None else teamid
+            res = get_kit_texture_png(
+                conn,
+                project_id,
+                teamid,
+                kit_type,
+                frame=frame,
+                assetid=asset_id,
+            )
+            if res is not None and res[0].is_file():
+                return FileResponse(
+                    str(res[0]),
+                    media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=3600"},
+                )
+
+    raise HTTPException(status_code=404, detail=[{"campo": "kit", "mensagem": "Imagem não encontrada."}])
 
 
 @router.delete("/clubs/{teamid}/kits/{kit_type}/image")
@@ -435,12 +471,23 @@ def api_get_club_logo(
     conn: sqlite3.Connection = Depends(get_project_db),
 ):
     row = conn.execute("SELECT logo_path FROM team_assets WHERE teamid = ?", (teamid,)).fetchone()
-    if row is None or not row["logo_path"]:
-        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Logo não encontrado."}])
-    target = _safe_asset_path(project_id, "logos", row["logo_path"])
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Arquivo ausente."}])
-    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+    if row is not None and row["logo_path"]:
+        target = _safe_asset_path(project_id, "logos", row["logo_path"])
+        if target.is_file():
+            return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+    trow = conn.execute("SELECT assetid FROM teams WHERE teamid = ?", (teamid,)).fetchone()
+    if trow is None:
+        raise HTTPException(status_code=404, detail=[{"campo": "teamid", "mensagem": "Clube não encontrado."}])
+    asset_id = int(trow["assetid"]) if trow["assetid"] is not None else teamid
+    game_png = get_club_crest_png(conn, project_id, teamid, asset_id)
+    if game_png is not None and game_png.is_file():
+        return FileResponse(
+            str(game_png),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    raise HTTPException(status_code=404, detail=[{"campo": "logo", "mensagem": "Logo não encontrado."}])
 
 
 @router.delete("/clubs/{teamid}/logo")

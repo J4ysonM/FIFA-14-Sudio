@@ -9,12 +9,19 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from backend.app.services.fifa14_assets import (
+    get_kit_texture_info,
+    has_club_crest,
+    has_league_logo,
+)
 from backend.app.services.history_service import record_undo
 
 _DDL_LOCK = threading.Lock()
+_TEAMKITS_BACKFILLED: set[tuple[str, str]] = set()
 
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 KIT_TYPES = ("home", "away", "gk", "third")
+KIT_NUM_TO_TYPE: dict[int, str] = {0: "home", 1: "away", 2: "gk", 3: "third"}
 KIT_PATTERNS = ("solid", "stripes_v", "stripes_h", "sash", "halves", "sleeves")
 
 # Nomes conhecidos de ligas clássicas do FIFA 14 para fallback quando a tabela `leagues`
@@ -135,6 +142,38 @@ def _safe_pos_int(val: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return parsed if parsed > 0 else None
+
+
+def _to_byte(val: Any, default: int = 0) -> int:
+    try:
+        parsed = int(str(val).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(255, parsed))
+
+
+def _rgb_hex(r: Any, g: Any, b: Any, fallback: str) -> str:
+    if r is None or g is None or b is None:
+        return fallback
+    try:
+        ri = max(0, min(255, int(str(r).strip())))
+        gi = max(0, min(255, int(str(g).strip())))
+        bi = max(0, min(255, int(str(b).strip())))
+    except (TypeError, ValueError):
+        return fallback
+    return f"#{ri:02x}{gi:02x}{bi:02x}"
+
+
+def _team_color_from_raw(raw_obj: dict[str, Any], idx: int, fallback: str) -> str:
+    explicit = raw_obj.get(f"color{idx}")
+    if isinstance(explicit, str) and HEX_COLOR_RE.match(explicit.strip()):
+        return explicit.strip().lower()
+    return _rgb_hex(
+        raw_obj.get(f"teamcolor{idx}r"),
+        raw_obj.get(f"teamcolor{idx}g"),
+        raw_obj.get(f"teamcolor{idx}b"),
+        fallback,
+    )
 
 
 def ensure_club_tables(conn: sqlite3.Connection) -> None:
@@ -333,6 +372,136 @@ def _backfill_leagues_from_source(conn: sqlite3.Connection) -> None:
         return
 
 
+def import_teamkits_rows(
+    conn: sqlite3.Connection,
+    rows: list[dict[str, Any]],
+    commit: bool = False,
+) -> int:
+    """Importa linhas da tabela `teamkits` do FIFA 14 para `team_kits` preservando edições existentes."""
+    ensure_club_tables(conn)
+    if not rows:
+        return 0
+    existing_teams = {
+        int(r["teamid"]) for r in conn.execute("SELECT teamid FROM teams").fetchall()
+    }
+    if not existing_teams:
+        return 0
+
+    inserted = 0
+    for row in rows:
+        tid = _safe_pos_int(row.get("teamtechid") if row.get("teamtechid") is not None else row.get("teamid"))
+        if tid is None or tid not in existing_teams:
+            continue
+
+        raw_ktype = row.get("teamkittypeid") if row.get("teamkittypeid") is not None else row.get("kittype")
+        if raw_ktype is None:
+            continue
+        try:
+            knum = int(str(raw_ktype).strip())
+        except (TypeError, ValueError):
+            continue
+        kit_type = KIT_NUM_TO_TYPE.get(knum)
+        if kit_type is None:
+            continue
+
+        defaults = DEFAULT_KIT_CONFIGS[kit_type]
+        color1 = _rgb_hex(
+            row.get("teamcolorprimr"),
+            row.get("teamcolorprimg"),
+            row.get("teamcolorprimb"),
+            defaults["color1"],
+        )
+        color2 = _rgb_hex(
+            row.get("teamcolorsecr"),
+            row.get("teamcolorsecg"),
+            row.get("teamcolorsecb"),
+            defaults["color2"],
+        )
+        color3 = _rgb_hex(
+            row.get("teamcolortertr"),
+            row.get("teamcolortertg"),
+            row.get("teamcolortertb"),
+            defaults["color3"],
+        )
+        number_color = _rgb_hex(
+            row.get("numbercolorr") if row.get("numbercolorr") is not None else row.get("jerseynumbercolorr"),
+            row.get("numbercolorg") if row.get("numbercolorg") is not None else row.get("jerseynumbercolorg"),
+            row.get("numbercolorb") if row.get("numbercolorb") is not None else row.get("jerseynumbercolorb"),
+            defaults["number_color"],
+        )
+        name_color = _rgb_hex(
+            row.get("jerseynamecolorr") if row.get("jerseynamecolorr") is not None else row.get("namecolorr"),
+            row.get("jerseynamecolorg") if row.get("jerseynamecolorg") is not None else row.get("namecolorg"),
+            row.get("jerseynamecolorb") if row.get("jerseynamecolorb") is not None else row.get("namecolorb"),
+            defaults["name_color"],
+        )
+        collar_raw = row.get("jerseycollargeometrytype")
+        collar_type = max(0, min(10, _to_byte(collar_raw, defaults["collar_type"]))) if collar_raw is not None else defaults["collar_type"]
+
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO team_kits
+                (teamid, kit_type, color1, color2, color3, collar_type, pattern, number_color, name_color, is_modified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """,
+            (
+                tid,
+                kit_type,
+                color1,
+                color2,
+                color3,
+                collar_type,
+                defaults["pattern"],
+                number_color,
+                name_color,
+            ),
+        )
+        if cur.rowcount and cur.rowcount > 0:
+            inserted += 1
+
+    if commit and inserted > 0:
+        conn.commit()
+    return inserted
+
+
+def _backfill_teamkits_from_source(conn: sqlite3.Connection) -> None:
+    """Para projetos já existentes, importa cores e golas de `teamkits` do banco original em modo somente leitura."""
+    try:
+        if conn.execute("SELECT 1 FROM team_kits WHERE is_modified = 0 LIMIT 1").fetchone() is not None:
+            return
+        meta = conn.execute(
+            "SELECT source_db_path, source_meta_xml FROM project_meta WHERE id = 1"
+        ).fetchone()
+        if meta is None:
+            return
+        db_str = str(meta["source_db_path"] or "")
+        meta_str = str(meta["source_meta_xml"] or "")
+        if not db_str or not meta_str:
+            return
+        db_list = conn.execute("PRAGMA database_list").fetchone()
+        sqlite_file = str(db_list["file"] if db_list else "")
+        cache_key = (sqlite_file, db_str)
+        if cache_key in _TEAMKITS_BACKFILLED:
+            return
+        _TEAMKITS_BACKFILLED.add(cache_key)
+
+        db_path = Path(db_str)
+        meta_path = Path(meta_str)
+        if not db_path.is_file() or not meta_path.is_file():
+            return
+
+        from backend.app.services.t3db_bridge import T3DBError, read_table
+
+        try:
+            kit_rows = read_table(db_path, meta_path, "teamkits").get("rows", [])
+        except T3DBError:
+            kit_rows = []
+        if kit_rows:
+            import_teamkits_rows(conn, kit_rows, commit=True)
+    except Exception:
+        return
+
+
 def list_nations(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT nationid, nationname FROM nations ORDER BY nationname ASC, nationid ASC"
@@ -373,10 +542,22 @@ def _parse_json_obj(raw: Any) -> dict[str, Any]:
         return {}
 
 
-def _league_meta_from_raw(raw_obj: dict[str, Any], leagueid: int, leaguename: str, project_id: str | None) -> dict[str, Any]:
+def _league_meta_from_raw(
+    conn: sqlite3.Connection,
+    raw_obj: dict[str, Any],
+    leagueid: int,
+    leaguename: str,
+    project_id: str | None,
+) -> dict[str, Any]:
     logo_main = raw_obj.get("logo_256_file")
     logo_banner = raw_obj.get("logo_banner_file")
     logo_v = str(raw_obj.get("logo_updated_at") or "1")
+    has_custom_main = bool(logo_main)
+    has_custom_banner = bool(logo_banner)
+    has_game_main = False if has_custom_main else has_league_logo(conn, leagueid, "main")
+    has_game_banner = False if has_custom_banner else has_league_logo(conn, leagueid, "banner")
+    has_logo_main = bool(has_custom_main or has_game_main)
+    has_logo_banner = bool(has_custom_banner or has_game_banner)
     return {
         "display_name": str(raw_obj.get("display_name") or leaguename),
         "long_name": str(raw_obj.get("long_name") or leaguename),
@@ -386,16 +567,18 @@ def _league_meta_from_raw(raw_obj: dict[str, Any], leagueid: int, leaguename: st
         "obj_europa": int(raw_obj.get("obj_europa", 9) or 9),
         "obj_medium": int(raw_obj.get("obj_medium", 13) or 13),
         "obj_relegation": int(raw_obj.get("obj_relegation", 15) or 15),
-        "has_logo_main": bool(logo_main),
+        "has_logo_main": has_logo_main,
+        "has_custom_logo_main": has_custom_main,
         "logo_main_url": (
-            f"/api/projects/{project_id}/leagues/{leagueid}/logo/main?v={logo_v}"
-            if (logo_main and project_id)
+            f"/api/projects/{project_id}/leagues/{leagueid}/logo/main?v={logo_v if has_custom_main else 'game'}"
+            if (has_logo_main and project_id)
             else None
         ),
-        "has_logo_banner": bool(logo_banner),
+        "has_logo_banner": has_logo_banner,
+        "has_custom_logo_banner": has_custom_banner,
         "logo_banner_url": (
-            f"/api/projects/{project_id}/leagues/{leagueid}/logo/banner?v={logo_v}"
-            if (logo_banner and project_id)
+            f"/api/projects/{project_id}/leagues/{leagueid}/logo/banner?v={logo_v if has_custom_banner else 'game'}"
+            if (has_logo_banner and project_id)
             else None
         ),
     }
@@ -454,7 +637,7 @@ def list_leagues(conn: sqlite3.Connection, search: str = "", project_id: str | N
                 "is_custom": bool(r["is_custom"]),
                 "is_modified": bool(r["is_modified"]),
                 "club_count": int(r["club_count"] or 0),
-                **_league_meta_from_raw(raw_obj, lid, lg_name, project_id),
+                **_league_meta_from_raw(conn, raw_obj, lid, lg_name, project_id),
             }
         )
     return result
@@ -735,7 +918,16 @@ def delete_league(conn: sqlite3.Connection, leagueid: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _serialize_kits(conn: sqlite3.Connection, teamid: int, project_id: str) -> list[dict[str, Any]]:
+def _serialize_kits(
+    conn: sqlite3.Connection,
+    teamid: int,
+    project_id: str,
+    assetid: int | None = None,
+) -> list[dict[str, Any]]:
+    if assetid is None:
+        trow = conn.execute("SELECT assetid FROM teams WHERE teamid = ?", (teamid,)).fetchone()
+        assetid = int(trow["assetid"]) if (trow and trow["assetid"] is not None) else teamid
+
     rows = conn.execute(
         "SELECT * FROM team_kits WHERE teamid = ?",
         (teamid,),
@@ -746,6 +938,17 @@ def _serialize_kits(conn: sqlite3.Connection, teamid: int, project_id: str) -> l
     for ktype in KIT_TYPES:
         r = by_type.get(ktype)
         defaults = DEFAULT_KIT_CONFIGS[ktype]
+        game_info = get_kit_texture_info(conn, project_id, teamid, ktype, assetid=assetid)
+        game_fields = {
+            "has_game_kit": game_info["has_game_kit"],
+            "game_frame_count": game_info["frame_count"],
+            "game_frames": game_info["frames"],
+            "game_image_base_url": (
+                f"/api/projects/{project_id}/clubs/{teamid}/kits/{ktype}/image?source=game"
+                if game_info["has_game_kit"]
+                else None
+            ),
+        }
         if r is not None:
             has_image = bool(r["image_path"])
             updated_at = r["updated_at"]
@@ -766,6 +969,7 @@ def _serialize_kits(conn: sqlite3.Connection, teamid: int, project_id: str) -> l
                         else None
                     ),
                     "is_modified": bool(r["is_modified"]),
+                    **game_fields,
                 }
             )
         else:
@@ -776,6 +980,7 @@ def _serialize_kits(conn: sqlite3.Connection, teamid: int, project_id: str) -> l
                     "has_image": False,
                     "image_url": None,
                     "is_modified": False,
+                    **game_fields,
                 }
             )
     return result
@@ -870,17 +1075,21 @@ def list_clubs(
             raw_obj = json.loads(r["raw_json"] or "{}")
         except json.JSONDecodeError:
             raw_obj = {}
-        has_logo = bool(r["logo_path"])
+        tid = int(r["teamid"])
+        asset_id = int(r["assetid"]) if r["assetid"] is not None else tid
+        has_custom_logo = bool(r["logo_path"])
+        has_game_logo = False if has_custom_logo else has_club_crest(conn, tid, asset_id)
+        has_logo = bool(has_custom_logo or has_game_logo)
         items.append(
             {
-                "teamid": int(r["teamid"]),
+                "teamid": tid,
                 "teamname": r["teamname"],
                 "teamnameabbr": r["teamnameabbr"] or "",
                 "leagueid": int(r["leagueid"]) if r["leagueid"] is not None else None,
                 "league_name": r["league_name"] or "Sem liga",
                 "nationid": int(r["nationid"]) if r["nationid"] is not None else None,
                 "nation_name": r["nation_name"] or "—",
-                "assetid": int(r["assetid"]) if r["assetid"] is not None else int(r["teamid"]),
+                "assetid": asset_id,
                 "homestadium": int(r["homestadium"]) if r["homestadium"] is not None else None,
                 "transferbudget": int(r["transferbudget"]),
                 "domesticprestige": int(r["domesticprestige"]),
@@ -889,8 +1098,9 @@ def list_clubs(
                 "is_custom": bool(raw_obj.get("is_custom")),
                 "is_modified": bool(raw_obj.get("is_modified")),
                 "has_logo": has_logo,
+                "has_custom_logo": has_custom_logo,
                 "logo_url": (
-                    f"/api/projects/{project_id}/clubs/{int(r['teamid'])}/logo?v={r['logo_updated_at']}"
+                    f"/api/projects/{project_id}/clubs/{tid}/logo?v={r['logo_updated_at'] if has_custom_logo else 'game'}"
                     if has_logo
                     else None
                 ),
@@ -902,6 +1112,7 @@ def list_clubs(
 
 def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> dict[str, Any]:
     ensure_club_tables(conn)
+    _backfill_teamkits_from_source(conn)
     r = conn.execute(
         """
         SELECT
@@ -959,7 +1170,10 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
     asset_v = str(raw_obj.get("asset_updated_at") or "1")
     adboard_file = raw_obj.get("adboard_file")
     flag_file = raw_obj.get("flag_file")
-    has_logo = bool(r["logo_path"])
+    asset_id = int(r["assetid"]) if r["assetid"] is not None else int(r["teamid"])
+    has_custom_logo = bool(r["logo_path"])
+    has_game_logo = False if has_custom_logo else has_club_crest(conn, teamid, asset_id)
+    has_logo = bool(has_custom_logo or has_game_logo)
     return {
         "teamid": int(r["teamid"]),
         "teamname": r["teamname"],
@@ -968,7 +1182,7 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
         "league_name": r["league_name"] or "Sem liga",
         "nationid": int(r["nationid"]) if r["nationid"] is not None else None,
         "nation_name": r["nation_name"] or "—",
-        "assetid": int(r["assetid"]) if r["assetid"] is not None else int(r["teamid"]),
+        "assetid": asset_id,
         "homestadium": int(r["homestadium"]) if r["homestadium"] is not None else None,
         "transferbudget": int(r["transferbudget"]),
         "domesticprestige": int(r["domesticprestige"]),
@@ -976,8 +1190,9 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
         "is_custom": bool(raw_obj.get("is_custom")),
         "is_modified": bool(raw_obj.get("is_modified")),
         "has_logo": has_logo,
+        "has_custom_logo": has_custom_logo,
         "logo_url": (
-            f"/api/projects/{project_id}/clubs/{teamid}/logo?v={r['logo_updated_at']}"
+            f"/api/projects/{project_id}/clubs/{teamid}/logo?v={r['logo_updated_at'] if has_custom_logo else 'game'}"
             if has_logo
             else None
         ),
@@ -987,9 +1202,9 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
         "stadium_name": str(raw_obj.get("stadium_name") or ""),
         "manager_firstname": str(raw_obj.get("manager_firstname") or ""),
         "manager_lastname": str(raw_obj.get("manager_lastname") or ""),
-        "color1": str(raw_obj.get("color1") or "#b91c1c"),
-        "color2": str(raw_obj.get("color2") or "#ffffff"),
-        "color3": str(raw_obj.get("color3") or "#1e293b"),
+        "color1": _team_color_from_raw(raw_obj, 1, "#b91c1c"),
+        "color2": _team_color_from_raw(raw_obj, 2, "#ffffff"),
+        "color3": _team_color_from_raw(raw_obj, 3, "#1e293b"),
         "objective": str(raw_obj.get("objective") or "mid_table"),
         "highest_expected": str(raw_obj.get("highest_expected") or "europa"),
         "probable": str(raw_obj.get("probable") or "mid_table"),
@@ -1011,7 +1226,7 @@ def get_club_detail(conn: sqlite3.Connection, project_id: str, teamid: int) -> d
             if flag_file
             else None
         ),
-        "kits": _serialize_kits(conn, teamid, project_id),
+        "kits": _serialize_kits(conn, teamid, project_id, assetid=asset_id),
         "squad": [
             {
                 "playerid": int(sr["playerid"]),

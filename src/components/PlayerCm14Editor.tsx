@@ -280,7 +280,9 @@ export function PlayerCm14Editor({
     setUploadingFace(true);
     try {
       const res = await api.uploadPlayerFace(projectId, detail.playerid, file);
-      setDetail((prev) => (prev ? { ...prev, has_face: true, face_url: res.face_url } : prev));
+      setDetail((prev) =>
+        prev ? { ...prev, has_face: true, has_custom_face: true, face_url: res.face_url } : prev,
+      );
       onNotify('success', 'Miniface do jogador atualizada.');
     } catch (err) {
       onNotify('error', err instanceof ApiError ? err.message : 'Erro ao enviar miniface.');
@@ -295,7 +297,8 @@ export function PlayerCm14Editor({
     setUploadingFace(true);
     try {
       await api.deletePlayerFace(projectId, detail.playerid);
-      setDetail((prev) => (prev ? { ...prev, has_face: false, face_url: null } : prev));
+      const refreshed = await api.getPlayer(projectId, detail.playerid);
+      setDetail(refreshed);
       onNotify('success', 'Miniface customizada removida.');
     } catch (err) {
       onNotify('error', err instanceof ApiError ? err.message : 'Erro ao remover miniface.');
@@ -434,9 +437,9 @@ export function PlayerCm14Editor({
                       </button>
                       <button
                         type="button"
-                        disabled={uploadingFace || !detail.has_face}
+                        disabled={uploadingFace || !(detail.has_custom_face ?? detail.has_face)}
                         onClick={handleFaceDelete}
-                        title="Remover miniface"
+                        title="Remover miniface customizada"
                         className="p-0.5 text-[#b91c1c] hover:bg-[#fee2e2] disabled:opacity-40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1079,7 +1082,7 @@ export function PlayerCm14Editor({
                 ) : (
                   <div className="text-center text-[11px] text-[#666]">
                     <User className="mx-auto mb-1 h-12 w-12 text-[#adb5bd]" />
-                    Sem miniface customizada
+                    Sem miniface encontrada
                   </div>
                 )}
               </div>
@@ -1093,7 +1096,7 @@ export function PlayerCm14Editor({
                   <ImagePlus className="h-3.5 w-3.5" />
                   {uploadingFace ? 'Enviando...' : 'Importar Miniface (PNG/JPG)'}
                 </button>
-                {detail.has_face && (
+                {(detail.has_custom_face ?? detail.has_face) && (
                   <button
                     type="button"
                     disabled={uploadingFace}
@@ -1101,7 +1104,7 @@ export function PlayerCm14Editor({
                     className="inline-flex h-7 w-full items-center justify-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-3 text-[11px] text-[#b91c1c] hover:border-[#dc2626] hover:bg-[#fef2f2]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Remover Miniface
+                    Remover Miniface Customizada
                   </button>
                 )}
               </div>

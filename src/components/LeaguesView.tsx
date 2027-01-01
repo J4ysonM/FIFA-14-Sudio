@@ -220,8 +220,8 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
         prev.map((l) =>
           l.leagueid === selectedLeague.leagueid
             ? slot === 'main'
-              ? { ...l, has_logo_main: true, logo_main_url: res.logo_url }
-              : { ...l, has_logo_banner: true, logo_banner_url: res.logo_url }
+              ? { ...l, has_logo_main: true, has_custom_logo_main: true, logo_main_url: res.logo_url }
+              : { ...l, has_logo_banner: true, has_custom_logo_banner: true, logo_banner_url: res.logo_url }
             : l,
         ),
       );
@@ -237,16 +237,8 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
     if (!selectedLeague) return;
     try {
       await api.deleteLeagueLogo(projectId, selectedLeague.leagueid, slot);
-      setLeagues((prev) =>
-        prev.map((l) =>
-          l.leagueid === selectedLeague.leagueid
-            ? slot === 'main'
-              ? { ...l, has_logo_main: false, logo_main_url: null }
-              : { ...l, has_logo_banner: false, logo_banner_url: null }
-            : l,
-        ),
-      );
-      onNotify('success', 'Logo da liga removido.');
+      await loadData(selectedLeague.leagueid);
+      onNotify('success', 'Logo customizado da liga removido.');
     } catch (err) {
       onNotify('error', err instanceof ApiError ? err.message : 'Erro ao remover logo.');
     }
@@ -782,8 +774,9 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
                     </button>
                     <button
                       type="button"
-                      disabled={!selectedLeague.has_logo_main}
+                      disabled={!(selectedLeague.has_custom_logo_main ?? selectedLeague.has_logo_main)}
                       onClick={() => handleDeleteLogo('main')}
+                      title="Remover logo customizado"
                       className="inline-flex h-6 items-center border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2] disabled:opacity-40"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -827,8 +820,9 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
                     </button>
                     <button
                       type="button"
-                      disabled={!selectedLeague.has_logo_banner}
+                      disabled={!(selectedLeague.has_custom_logo_banner ?? selectedLeague.has_logo_banner)}
                       onClick={() => handleDeleteLogo('banner')}
+                      title="Remover banner customizado"
                       className="inline-flex h-6 items-center border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2] disabled:opacity-40"
                     >
                       <Trash2 className="h-3 w-3" />

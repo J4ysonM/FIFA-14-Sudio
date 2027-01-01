@@ -14,6 +14,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.db.init_db import get_connection, init_project_db
+from backend.app.services.fifa14_assets import (
+    get_player_miniface_png,
+    has_club_crest,
+    has_player_miniface,
+)
 from backend.app.services.history_service import record_undo
 from backend.app.services.t3db_bridge import T3DBError, read_table
 from backend.app.services.validator import (
@@ -117,7 +122,7 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
 
     team_row = conn.execute(
         """
-        SELECT tpl.teamid, tpl.jerseynumber, tpl.position, tpl.is_captain, t.teamname
+        SELECT tpl.teamid, tpl.jerseynumber, tpl.position, tpl.is_captain, t.teamname, t.assetid
         FROM teamplayerlinks tpl
         JOIN teams t ON t.teamid = tpl.teamid
         WHERE tpl.playerid = ?
@@ -128,16 +133,21 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
     ).fetchone()
     if team_row is not None:
         tid = int(team_row["teamid"])
+        asset_id = int(team_row["assetid"]) if team_row["assetid"] is not None else tid
         has_logo = False
+        has_custom_logo = False
+        logo_url: str | None = None
         try:
             lr = conn.execute("SELECT logo_path, updated_at FROM team_assets WHERE teamid = ?", (tid,)).fetchone()
             if lr and lr["logo_path"]:
                 has_logo = True
+                has_custom_logo = True
                 logo_url = f"/api/projects/{project_id}/clubs/{tid}/logo?v={lr['updated_at']}"
-            else:
-                logo_url = None
         except sqlite3.OperationalError:
-            logo_url = None
+            pass
+        if not has_logo and has_club_crest(conn, tid, asset_id):
+            has_logo = True
+            logo_url = f"/api/projects/{project_id}/clubs/{tid}/logo?v=game"
         data["team"] = {
             "teamid": tid,
             "teamname": str(team_row["teamname"]),
@@ -145,6 +155,7 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
             "position": int(team_row["position"]),
             "is_captain": bool(team_row["is_captain"]),
             "has_logo": has_logo,
+            "has_custom_logo": has_custom_logo,
             "logo_url": logo_url,
         }
     else:
@@ -152,12 +163,20 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
 
     face_file = raw_obj.get("face_file")
     face_v = str(raw_obj.get("face_updated_at") or "1")
-    data["has_face"] = bool(face_file)
-    data["face_url"] = (
-        f"/api/projects/{project_id}/players/{data['playerid']}/face?v={face_v}"
-        if face_file
-        else None
+    has_custom_face = bool(face_file)
+    has_game_face = (
+        False
+        if has_custom_face
+        else has_player_miniface(conn, int(data["playerid"]), int(data.get("headassetid") or 0))
     )
+    data["has_face"] = bool(has_custom_face or has_game_face)
+    data["has_custom_face"] = has_custom_face
+    if has_custom_face:
+        data["face_url"] = f"/api/projects/{project_id}/players/{data['playerid']}/face?v={face_v}"
+    elif has_game_face:
+        data["face_url"] = f"/api/projects/{project_id}/players/{data['playerid']}/face?v=game"
+    else:
+        data["face_url"] = None
     return data
 
 
@@ -474,6 +493,16 @@ def _import_from_t3db(conn: sqlite3.Connection, db_path: Path, meta_path: Path) 
             ),
         )
 
+    # 6. Uniformes (teamkits) — importa cores e golas reais do FIFA 14
+    from backend.app.services.clubs_service import import_teamkits_rows
+
+    try:
+        kit_rows = read_table(db_path, meta_path, "teamkits").get("rows", [])
+    except T3DBError:
+        kit_rows = []
+    if kit_rows:
+        import_teamkits_rows(conn, kit_rows)
+
     return imported_players
 
 
@@ -486,7 +515,7 @@ def list_projects() -> list[dict[str, Any]]:
         try:
             with get_connection(db_file) as conn:
                 meta = conn.execute(
-                    "SELECT project_name, fifa_install_path, created_at FROM project_meta WHERE id = 1"
+                    "SELECT project_name, fifa_install_path, source_db_path, created_at FROM project_meta WHERE id = 1"
                 ).fetchone()
         except sqlite3.Error:
             meta = None
@@ -498,9 +527,41 @@ def list_projects() -> list[dict[str, Any]]:
                 "caminho": str(db_file.resolve()),
                 "criado_em": meta["created_at"] if meta else None,
                 "fifa_path": meta["fifa_install_path"] if meta else None,
+                "source_db_path": meta["source_db_path"] if meta else None,
             }
         )
     return result
+
+
+class OpenFifa14Request(BaseModel):
+    install_dir: str | None = None
+    fifa_path: str | None = None
+    meta_path: str | None = None
+    lan_db_path: str | None = None
+    project_name: str | None = None
+    force_reimport: bool = False
+
+
+def _norm_path_key(p: Path) -> str:
+    return os.path.normcase(str(p.resolve()))
+
+
+def _find_project_by_source_db(db_path: Path) -> tuple[str, str] | None:
+    """Procura projeto existente cujo `source_db_path` corresponda ao `fifa_ng_db.db` informado."""
+    target_key = _norm_path_key(db_path)
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    for sqlite_file in sorted(PROJECTS_DIR.glob("*.sqlite")):
+        try:
+            with get_connection(sqlite_file) as conn:
+                row = conn.execute(
+                    "SELECT project_name, source_db_path FROM project_meta WHERE id = 1"
+                ).fetchone()
+                if row and row["source_db_path"]:
+                    if _norm_path_key(Path(str(row["source_db_path"]))) == target_key:
+                        return sqlite_file.stem, str(row["project_name"] or sqlite_file.stem)
+        except (sqlite3.Error, OSError):
+            continue
+    return None
 
 
 @router.post("/projects")
@@ -561,6 +622,202 @@ def create_project(body: CreateProjectRequest) -> dict[str, Any]:
         "id": project_id,
         "nome": body.nome.strip(),
         "total_jogadores": total_jogadores,
+    }
+
+
+@router.post("/projects/open-fifa14")
+def open_fifa14(body: OpenFifa14Request) -> dict[str, Any]:
+    """Abre o próprio FIFA 14 instalado (estilo Creation Master 14: Open - FIFA 14 / lan.db / Select all)."""
+    from backend.app.api.system import (
+        _check_fifa_root,
+        detect_fifa14_installations,
+        find_sibling_fifa_db,
+    )
+
+    db_path: Path | None = Path(body.fifa_path).expanduser() if (body.fifa_path and body.fifa_path.strip()) else None
+    meta_path: Path | None = Path(body.meta_path).expanduser() if (body.meta_path and body.meta_path.strip()) else None
+    lan_path: Path | None = Path(body.lan_db_path).expanduser() if (body.lan_db_path and body.lan_db_path.strip()) else None
+    install_dir_raw = body.install_dir.strip() if body.install_dir else ""
+
+    if install_dir_raw and db_path is None:
+        hit = _check_fifa_root(Path(install_dir_raw).expanduser())
+        if not hit:
+            return {
+                "status": "not_found",
+                "is_windows": os.name == "nt",
+                "installs": [],
+                "mensagem": f"fifa_ng_db.db não encontrado em '{install_dir_raw}'. Selecione a pasta do FIFA 14 ou Game\\data\\db.",
+            }
+        db_path = Path(hit["fifa_path"])
+        if meta_path is None and hit["meta_path"]:
+            meta_path = Path(hit["meta_path"])
+
+    if lan_path is not None:
+        if not lan_path.is_file():
+            raise HTTPException(
+                status_code=422,
+                detail=[{"campo": "lan_db_path", "mensagem": f"Arquivo lan.db não encontrado: {lan_path}"}],
+            )
+        if db_path is None:
+            found_db, found_meta = find_sibling_fifa_db(lan_path)
+            if found_db is not None:
+                db_path = found_db
+                if meta_path is None and found_meta is not None:
+                    meta_path = found_meta
+            else:
+                db_path = lan_path
+                if meta_path is None:
+                    for cand_meta in (
+                        lan_path.parent / f"{lan_path.stem}-meta.xml",
+                        lan_path.parent / "fifa_ng_db-meta.xml",
+                    ):
+                        if cand_meta.is_file():
+                            meta_path = cand_meta
+                            break
+
+    if db_path is None:
+        detected = detect_fifa14_installations()
+        installs = detected.get("installs", [])
+        if not installs:
+            return {
+                "status": "not_found",
+                "is_windows": bool(detected.get("is_windows")),
+                "installs": [],
+                "mensagem": (
+                    "Nenhuma instalação do FIFA 14 encontrada automaticamente. "
+                    "Selecione a pasta do FIFA 14 ou informe os arquivos manualmente."
+                ),
+            }
+        if len(installs) > 1:
+            return {
+                "status": "multiple",
+                "is_windows": bool(detected.get("is_windows")),
+                "installs": installs,
+                "mensagem": f"{len(installs)} instalações do FIFA 14 detectadas. Escolha qual deseja abrir.",
+            }
+        chosen = installs[0]
+        db_path = Path(chosen["fifa_path"])
+        if meta_path is None and chosen.get("meta_path"):
+            meta_path = Path(chosen["meta_path"])
+
+    if not db_path.is_file():
+        raise HTTPException(
+            status_code=422,
+            detail=[{"campo": "fifa_path", "mensagem": f"Banco fifa_ng_db.db não encontrado: {db_path}"}],
+        )
+
+    if meta_path is None:
+        for cand_meta in (
+            db_path.parent / "fifa_ng_db-meta.xml",
+            db_path.parent / f"{db_path.stem}-meta.xml",
+        ):
+            if cand_meta.is_file():
+                meta_path = cand_meta
+                break
+
+    if meta_path is None or not meta_path.is_file():
+        return {
+            "status": "missing_meta",
+            "is_windows": os.name == "nt",
+            "fifa_path": str(db_path),
+            "mensagem": (
+                f"fifa_ng_db.db encontrado em '{db_path.parent}', mas fifa_ng_db-meta.xml não foi localizado. "
+                "Use 'Abrir - Selecionar tudo' para indicar o XML."
+            ),
+        }
+
+    existing = _find_project_by_source_db(db_path)
+    if existing is not None and not body.force_reimport:
+        existing_id, existing_name = existing
+        project_db_path = PROJECTS_DIR / f"{existing_id}.sqlite"
+        with get_connection(project_db_path) as conn:
+            total_jogadores = int(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0])
+            if lan_path is not None:
+                conn.execute(
+                    """
+                    INSERT INTO audit_log (action, entity_type, message, details_json)
+                    VALUES ('open_lan_db', 'project', ?, ?)
+                    """,
+                    (
+                        f"FIFA 14 aberto com idioma selecionado: {lan_path.name}.",
+                        json.dumps({"lan_db_path": str(lan_path)}, ensure_ascii=False),
+                    ),
+                )
+                conn.commit()
+        return {
+            "status": "opened",
+            "reused": True,
+            "id": existing_id,
+            "nome": existing_name,
+            "total_jogadores": total_jogadores,
+            "fifa_path": str(db_path.resolve()),
+            "meta_path": str(meta_path.resolve()),
+            "lan_db_path": str(lan_path.resolve()) if lan_path else None,
+        }
+
+    if existing is not None and body.force_reimport:
+        project_id, project_name = existing
+        project_db_path = PROJECTS_DIR / f"{project_id}.sqlite"
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{project_db_path}{suffix}").unlink(missing_ok=True)
+    else:
+        default_name = (body.project_name or "").strip()
+        if not default_name:
+            default_name = f"FIFA 14 ({lan_path.stem})" if lan_path else "FIFA 14"
+        project_name = default_name
+        base_id = _slugify(project_name)
+        project_id = base_id
+        counter = 2
+        while (PROJECTS_DIR / f"{project_id}.sqlite").exists():
+            project_id = f"{base_id}-{counter}"
+            counter += 1
+        project_db_path = PROJECTS_DIR / f"{project_id}.sqlite"
+
+    init_project_db(
+        project_db_path=project_db_path,
+        project_name=project_name,
+        fifa_install_path=db_path.parent,
+        source_db_path=db_path,
+        source_meta_xml=meta_path,
+    )
+
+    try:
+        with get_connection(project_db_path) as conn:
+            total_jogadores = _import_from_t3db(conn, db_path, meta_path)
+            conn.execute(
+                """
+                INSERT INTO audit_log (action, entity_type, message, details_json)
+                VALUES ('abertura_direta_fifa14', 'project', ?, ?)
+                """,
+                (
+                    f"FIFA 14 '{project_name}' carregado com {total_jogadores} jogador(es).",
+                    json.dumps(
+                        {
+                            "total_jogadores": total_jogadores,
+                            "fifa_path": str(db_path),
+                            "lan_db_path": str(lan_path) if lan_path else None,
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            conn.commit()
+    except T3DBError as exc:
+        project_db_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=500,
+            detail=[{"campo": "fifa_path", "mensagem": f"Erro ao ler fifa_ng_db.db: {exc}"}],
+        ) from exc
+
+    return {
+        "status": "opened",
+        "reused": False,
+        "id": project_id,
+        "nome": project_name,
+        "total_jogadores": total_jogadores,
+        "fifa_path": str(db_path.resolve()),
+        "meta_path": str(meta_path.resolve()),
+        "lan_db_path": str(lan_path.resolve()) if lan_path else None,
     }
 
 
@@ -900,7 +1157,9 @@ def get_player_face(
 ):
     if not SAFE_PROJECT_ID.match(project_id):
         raise HTTPException(status_code=422, detail=[{"campo": "project_id", "mensagem": "Projeto inválido."}])
-    row = conn.execute("SELECT raw_json FROM players WHERE playerid = ?", (playerid,)).fetchone()
+    row = conn.execute(
+        "SELECT headassetid, raw_json FROM players WHERE playerid = ?", (playerid,)
+    ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail=[{"campo": "playerid", "mensagem": "Jogador não encontrado."}])
     try:
@@ -908,13 +1167,22 @@ def get_player_face(
     except (TypeError, json.JSONDecodeError):
         raw_obj = {}
     fname = raw_obj.get("face_file")
-    if not fname:
-        raise HTTPException(status_code=404, detail=[{"campo": "face", "mensagem": "Foto não encontrada."}])
-    root = (PROJECTS_DIR / f"{project_id}_assets").resolve()
-    target = (root / "faces" / Path(str(fname)).name).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
-        raise HTTPException(status_code=404, detail=[{"campo": "face", "mensagem": "Arquivo ausente."}])
-    return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+    if fname:
+        root = (PROJECTS_DIR / f"{project_id}_assets").resolve()
+        target = (root / "faces" / Path(str(fname)).name).resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return FileResponse(str(target), headers={"Cache-Control": "no-store"})
+
+    game_png = get_player_miniface_png(
+        conn, project_id, playerid, int(row["headassetid"] or 0)
+    )
+    if game_png is not None and game_png.is_file():
+        return FileResponse(
+            str(game_png),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    raise HTTPException(status_code=404, detail=[{"campo": "face", "mensagem": "Foto não encontrada."}])
 
 
 @router.delete("/projects/{project_id}/players/{playerid}/face")

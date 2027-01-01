@@ -8,6 +8,7 @@ export interface ProjectSummary {
   caminho: string;
   criado_em: string | null;
   fifa_path: string | null;
+  source_db_path?: string | null;
 }
 
 export interface PlayerGridItem {
@@ -163,6 +164,20 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  openFifa14: (payload: {
+    install_dir?: string;
+    fifa_path?: string;
+    meta_path?: string;
+    lan_db_path?: string;
+    project_name?: string;
+    force_reimport?: boolean;
+  }) =>
+    request<OpenFifa14Result>('/api/projects/open-fifa14', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   deleteProject: (projectId: string) =>
     request<{ deleted: boolean; id: string }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: 'DELETE',
@@ -170,11 +185,16 @@ export const api = {
 
   detectFifa14: () => request<SystemDetectResult>('/api/system/detect-fifa14'),
 
-  browseFile: (payload: { kind: 'db' | 'xml' | 'folder'; initial_dir?: string }) =>
+  browseFile: (payload: { kind: 'db' | 'xml' | 'folder' | 'lan'; initial_dir?: string }) =>
     request<BrowseFileResult>('/api/system/browse-file', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+
+  exitApp: () =>
+    request<SystemExitResult>('/api/system/exit', {
+      method: 'POST',
     }),
 
   openFolder: (payload: {
@@ -678,8 +698,10 @@ export interface LeagueItem {
   obj_medium?: number;
   obj_relegation?: number;
   has_logo_main?: boolean;
+  has_custom_logo_main?: boolean;
   logo_main_url?: string | null;
   has_logo_banner?: boolean;
+  has_custom_logo_banner?: boolean;
   logo_banner_url?: string | null;
 }
 
@@ -697,6 +719,10 @@ export interface ClubKit {
   name_color: string;
   has_image: boolean;
   image_url: string | null;
+  has_game_kit?: boolean;
+  game_frame_count?: number;
+  game_frames?: Array<{ index: number; width: number; height: number }>;
+  game_image_base_url?: string | null;
   is_modified: boolean;
 }
 
@@ -717,6 +743,7 @@ export interface ClubSummary {
   is_custom: boolean;
   is_modified: boolean;
   has_logo: boolean;
+  has_custom_logo?: boolean;
   logo_url: string | null;
 }
 
@@ -790,6 +817,7 @@ export interface PlayerDetail {
   is_custom: number;
   is_modified: number;
   has_face: boolean;
+  has_custom_face?: boolean;
   face_url: string | null;
   team: {
     teamid: number;
@@ -798,6 +826,7 @@ export interface PlayerDetail {
     position: number;
     is_captain: boolean;
     has_logo: boolean;
+    has_custom_logo?: boolean;
     logo_url: string | null;
   } | null;
   raw_json: Record<string, unknown>;
@@ -922,6 +951,7 @@ export interface DetectedFifaInstall {
   fifa_path: string;
   meta_path: string;
   meta_exists: boolean;
+  lan_dbs?: Array<{ name: string; path: string; label: string }>;
 }
 
 export interface SystemDetectResult {
@@ -940,11 +970,33 @@ export interface BrowseFileResult {
   unsupported: boolean;
   path: string | null;
   meta_path: string | null;
+  fifa_path?: string | null;
+  install_dir?: string | null;
   mensagem?: string;
 }
 
 export interface OpenFolderResult {
   opened: boolean;
   path: string;
+  mensagem?: string;
+}
+
+export interface OpenFifa14Result {
+  status: 'opened' | 'not_found' | 'multiple' | 'missing_meta';
+  reused?: boolean;
+  id?: string;
+  nome?: string;
+  total_jogadores?: number;
+  fifa_path?: string;
+  meta_path?: string;
+  lan_db_path?: string | null;
+  is_windows?: boolean;
+  installs?: DetectedFifaInstall[];
+  mensagem?: string;
+}
+
+export interface SystemExitResult {
+  exited: boolean;
+  in_desktop: boolean;
   mensagem?: string;
 }

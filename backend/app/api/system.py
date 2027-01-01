@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/system", tags=["system"])
 
 
 class BrowseFileRequest(BaseModel):
-    kind: str = "db"  # "db" | "xml" | "folder"
+    kind: str = "db"  # "db" | "xml" | "folder" | "lan"
     initial_dir: str | None = None
 
 
@@ -29,6 +29,55 @@ class OpenFolderRequest(BaseModel):
     target: str  # "projects" | "backups" | "exports" | "documents_fifa" | "project_assets" | "custom"
     project_id: str | None = None
     path: str | None = None
+
+
+def _discover_lan_dbs(db_dir: Path) -> list[dict[str, str]]:
+    """Lista bancos de idioma (`eng_us.db`, `por_br.db`, etc.) próximos a `data/db`."""
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    search_dirs = [db_dir.parent / "loc", db_dir]
+    for folder in search_dirs:
+        if not folder.is_dir():
+            continue
+        try:
+            for item in sorted(folder.glob("*.db")):
+                if not item.is_file():
+                    continue
+                lower = item.name.lower()
+                if lower == "fifa_ng_db.db":
+                    continue
+                key = str(item.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append(
+                    {
+                        "name": item.name,
+                        "path": str(item),
+                        "label": f"{item.name} ({folder.name})",
+                    }
+                )
+        except OSError:
+            continue
+    return found
+
+
+def find_sibling_fifa_db(start_path: Path) -> tuple[Path | None, Path | None]:
+    """A partir de um arquivo `.db` ou pasta, localiza `fifa_ng_db.db` e `fifa_ng_db-meta.xml`."""
+    anchor = start_path.parent if start_path.is_file() else start_path
+    candidate_dirs = [
+        anchor,
+        anchor.parent / "db",
+        anchor.parent / "data" / "db",
+        anchor / "data" / "db",
+        anchor / "Game" / "data" / "db",
+    ]
+    for cand in candidate_dirs:
+        db_file = cand / "fifa_ng_db.db"
+        if db_file.is_file():
+            meta_file = cand / "fifa_ng_db-meta.xml"
+            return db_file, (meta_file if meta_file.is_file() else None)
+    return None, None
 
 
 def _check_fifa_root(root: Path) -> dict[str, Any] | None:
@@ -42,12 +91,16 @@ def _check_fifa_root(root: Path) -> dict[str, Any] | None:
         db_file = db_dir / "fifa_ng_db.db"
         meta_file = db_dir / "fifa_ng_db-meta.xml"
         if db_file.is_file():
+            install_root = root
+            if db_dir == root and root.name.lower() == "db" and root.parent.name.lower() == "data":
+                install_root = root.parent.parent
             return {
-                "install_dir": str(root),
+                "install_dir": str(install_root),
                 "db_dir": str(db_dir),
                 "fifa_path": str(db_file),
                 "meta_path": str(meta_file) if meta_file.is_file() else "",
                 "meta_exists": meta_file.is_file(),
+                "lan_dbs": _discover_lan_dbs(db_dir),
             }
     return None
 
@@ -150,6 +203,12 @@ def _browse_with_webview(kind: str, initial_dir: str) -> tuple[bool, str | None]
             directory=initial_dir,
             file_types=("XML metadata (*.xml)", "Todos os arquivos (*.*)"),
         )
+    elif kind == "lan":
+        res = win.create_file_dialog(
+            webview.OPEN_DIALOG,
+            directory=initial_dir,
+            file_types=("Banco de idioma / FIFA 14 (*.db)", "Todos os arquivos (*.*)"),
+        )
     else:
         res = win.create_file_dialog(
             webview.OPEN_DIALOG,
@@ -184,6 +243,12 @@ def _browse_with_tkinter(kind: str, initial_dir: str) -> tuple[bool, str | None]
                 title="Selecionar fifa_ng_db-meta.xml",
                 filetypes=[("XML metadata", "*.xml"), ("Todos os arquivos", "*.*")],
             )
+        elif kind == "lan":
+            path = filedialog.askopenfilename(
+                initialdir=initial_dir,
+                title="Selecionar lan.db (idioma ou banco FIFA 14)",
+                filetypes=[("Banco de idioma / FIFA 14", "*.db"), ("Todos os arquivos", "*.*")],
+            )
         else:
             path = filedialog.askopenfilename(
                 initialdir=initial_dir,
@@ -202,7 +267,7 @@ def api_detect_fifa14() -> dict[str, Any]:
 
 @router.post("/browse-file")
 def api_browse_file(body: BrowseFileRequest):
-    kind = body.kind if body.kind in ("db", "xml", "folder") else "db"
+    kind = body.kind if body.kind in ("db", "xml", "folder", "lan") else "db"
     initial = ""
     if body.initial_dir:
         p = Path(body.initial_dir).expanduser()
@@ -210,6 +275,12 @@ def api_browse_file(body: BrowseFileRequest):
             initial = str(p.parent)
         elif p.is_dir():
             initial = str(p)
+    if not initial and kind == "lan":
+        detected = detect_fifa14_installations().get("installs", [])
+        if detected:
+            db_dir = Path(detected[0]["db_dir"])
+            loc_dir = db_dir.parent / "loc"
+            initial = str(loc_dir if loc_dir.is_dir() else db_dir)
     if not initial:
         initial = str(Path.home())
 
@@ -219,6 +290,8 @@ def api_browse_file(body: BrowseFileRequest):
             "unsupported": True,
             "path": None,
             "meta_path": None,
+            "fifa_path": None,
+            "install_dir": None,
             "mensagem": "O seletor nativo de arquivos funciona diretamente no Windows (no .exe ou servidor local).",
         }
 
@@ -232,24 +305,51 @@ def api_browse_file(body: BrowseFileRequest):
             "unsupported": True,
             "path": None,
             "meta_path": None,
+            "fifa_path": None,
+            "install_dir": None,
             "mensagem": "Seletor gráfico indisponível neste ambiente. Cole o caminho manualmente.",
         }
 
     if not selected:
-        return {"cancelled": True, "unsupported": False, "path": None, "meta_path": None}
+        return {
+            "cancelled": True,
+            "unsupported": False,
+            "path": None,
+            "meta_path": None,
+            "fifa_path": None,
+            "install_dir": None,
+        }
 
     auto_meta: str | None = None
+    auto_fifa: str | None = None
+    install_dir: str | None = None
     sel_path = Path(selected)
-    if kind == "db" and sel_path.is_file():
+    if kind in ("db", "lan") and sel_path.is_file():
         sibling_meta = sel_path.parent / "fifa_ng_db-meta.xml"
+        stem_meta = sel_path.parent / f"{sel_path.stem}-meta.xml"
+        found_db, found_meta = find_sibling_fifa_db(sel_path)
         if sibling_meta.is_file():
             auto_meta = str(sibling_meta)
+        elif stem_meta.is_file():
+            auto_meta = str(stem_meta)
+        elif found_meta is not None:
+            auto_meta = str(found_meta)
+        if found_db is not None:
+            auto_fifa = str(found_db)
+    elif kind == "folder" and sel_path.is_dir():
+        hit = _check_fifa_root(sel_path)
+        if hit:
+            auto_fifa = hit["fifa_path"]
+            auto_meta = hit["meta_path"] or None
+            install_dir = hit["install_dir"]
 
     return {
         "cancelled": False,
         "unsupported": False,
         "path": selected,
         "meta_path": auto_meta,
+        "fifa_path": auto_fifa,
+        "install_dir": install_dir,
     }
 
 
@@ -298,3 +398,43 @@ def api_open_folder(body: OpenFolderRequest):
         "path": resolved,
         "mensagem": "Abertura direta no Explorador disponível apenas no Windows.",
     }
+
+
+@router.post("/exit")
+def api_system_exit() -> dict[str, Any]:
+    """Fecha a janela desktop (`pywebview`) com segurança quando rodando no `.exe`."""
+    import threading
+
+    try:
+        import webview  # type: ignore[import-not-found]
+    except ImportError:
+        return {
+            "exited": False,
+            "in_desktop": False,
+            "mensagem": "Você está no navegador. Feche a aba do navegador para sair.",
+        }
+
+    windows = list(getattr(webview, "windows", []) or [])
+    if not windows:
+        return {
+            "exited": False,
+            "in_desktop": False,
+            "mensagem": "Aplicativo web ativo no navegador. Feche a aba para sair.",
+        }
+
+    def _close_windows() -> None:
+        for win in windows:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+    timer = threading.Timer(0.15, _close_windows)
+    timer.daemon = True
+    timer.start()
+    return {
+        "exited": True,
+        "in_desktop": True,
+        "mensagem": "Encerrando o FIFA 14 Studio...",
+    }
+

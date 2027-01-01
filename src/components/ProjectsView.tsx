@@ -9,6 +9,10 @@ interface ProjectsViewProps {
   onCreated: (id: string, total: number) => void;
   onDeleted: (id: string, nome: string) => void;
   onNotify: (kind: 'success' | 'error', message: string) => void;
+  onQuickOpenFifa14?: () => void;
+  onOpenSelectLanDb?: () => void;
+  onOpenSelectAll?: () => void;
+  openingFifa14?: boolean;
 }
 
 export function ProjectsView({
@@ -18,6 +22,10 @@ export function ProjectsView({
   onCreated,
   onDeleted,
   onNotify,
+  onQuickOpenFifa14,
+  onOpenSelectLanDb,
+  onOpenSelectAll,
+  openingFifa14 = false,
 }: ProjectsViewProps) {
   const [nome, setNome] = useState('');
   const [fifaPath, setFifaPath] = useState('C:\\Games\\FIFA 14\\Game\\data\\db\\fifa_ng_db.db');
@@ -208,6 +216,51 @@ export function ProjectsView({
       </div>
 
       <div className="space-y-4 bg-white p-4">
+        {onQuickOpenFifa14 && (
+          <fieldset className="border border-[#8ab4d8] bg-[#f4f8fc] px-3.5 pb-3 pt-2">
+            <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
+              Abrir o próprio FIFA 14 instalado
+            </legend>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="max-w-lg text-[11px] leading-relaxed text-[#2c3a47]">
+                Abre automaticamente o <strong>FIFA 14</strong> do computador (jogadores, ligas,
+                clubes, escudos e kits reais) sem preencher formulário manual.
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={openingFifa14}
+                  onClick={onQuickOpenFifa14}
+                  className="inline-flex h-7 items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-3 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  {openingFifa14 ? 'Abrindo FIFA 14...' : 'Abrir - FIFA 14'}
+                </button>
+                {onOpenSelectLanDb && (
+                  <button
+                    type="button"
+                    disabled={openingFifa14}
+                    onClick={onOpenSelectLanDb}
+                    className="inline-flex h-7 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                  >
+                    Selecionar lan.db...
+                  </button>
+                )}
+                {onOpenSelectAll && (
+                  <button
+                    type="button"
+                    disabled={openingFifa14}
+                    onClick={onOpenSelectAll}
+                    className="inline-flex h-7 items-center gap-1 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                  >
+                    Selecionar tudo...
+                  </button>
+                )}
+              </div>
+            </div>
+          </fieldset>
+        )}
+
         <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
           <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
             Projetos salvos
