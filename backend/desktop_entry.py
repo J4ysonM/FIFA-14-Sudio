@@ -1,7 +1,7 @@
 """Launcher desktop leve para FIFA 14 Studio (Windows).
 
 Usa Microsoft Edge WebView2 (via pywebview) no mesmo processo do FastAPI,
-eliminando o Electron/Chromium embutido e reduzindo o .exe para ~18-25 MB.
+eliminando o Electron/Chromium embutido.
 """
 
 from __future__ import annotations
@@ -22,6 +22,24 @@ def _base_resource_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(getattr(sys, "_MEIPASS"))
     return Path(__file__).resolve().parents[1]
+
+
+# Configura caminhos ANTES de importar backend.app.main (lidos no import pelos módulos)
+_BASE_DIR = _base_resource_dir()
+if str(_BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(_BASE_DIR))
+
+_DATA_DIR = Path.home() / "Documents" / "FIFA 14 Studio"
+_DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+os.environ.setdefault("FIFA14_STUDIO_DATA_DIR", str(_DATA_DIR))
+os.environ.setdefault("FIFA14_DIST_DIR", str(_BASE_DIR / "dist"))
+os.environ.setdefault("FIFA14_WORKER_DIR", str(_BASE_DIR / "scripts" / "t3db_worker"))
+
+# Imports no topo para o PyInstaller rastrear automaticamente todo o backend e o webview
+import uvicorn  # noqa: E402
+import webview  # noqa: E402
+from backend.app.main import app  # noqa: E402
 
 
 def _pick_free_port(preferred: int = 8000) -> int:
@@ -49,20 +67,6 @@ def _wait_for_health(url: str, timeout_s: float = 20.0) -> bool:
 
 def main() -> None:
     multiprocessing.freeze_support()
-
-    base_dir = _base_resource_dir()
-    data_dir = Path.home() / "Documents" / "FIFA 14 Studio"
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    # Define variáveis ANTES de importar backend.app.main (pois players.py e t3db_bridge.py leem no import)
-    os.environ.setdefault("FIFA14_STUDIO_DATA_DIR", str(data_dir))
-    os.environ.setdefault("FIFA14_DIST_DIR", str(base_dir / "dist"))
-    os.environ.setdefault("FIFA14_WORKER_DIR", str(base_dir / "scripts" / "t3db_worker"))
-
-    # Imports após configurar o ambiente
-    import uvicorn
-    import webview
-    from backend.app.main import app
 
     port = _pick_free_port(8000)
     url = f"http://127.0.0.1:{port}"

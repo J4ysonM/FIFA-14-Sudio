@@ -43,18 +43,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-desktop.txt
           pyinstaller --onefile --noconsole --clean `
+            --paths . `
             --name "FIFA-14-Studio" `
             --distpath release `
             --add-data "backend/app/db/schema.sql;backend/app/db" `
             --add-data "dist;dist" `
             --add-data "scripts/t3db_worker;scripts/t3db_worker" `
             --collect-data webview `
+            --collect-submodules backend `
+            --hidden-import backend.app.main `
+            --hidden-import python_multipart `
             --hidden-import uvicorn.logging `
             --hidden-import uvicorn.loops.auto `
             --hidden-import uvicorn.protocols.http.auto `
             --hidden-import uvicorn.protocols.websockets.auto `
             --hidden-import uvicorn.lifespan.on `
             --hidden-import webview.platforms.edgechromium `
+            --hidden-import webview.platforms.winforms `
             --exclude-module tkinter `
             --exclude-module unittest `
             --exclude-module pydoc `
