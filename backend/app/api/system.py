@@ -6,6 +6,7 @@ import os
 import platform
 import string
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,33 @@ class OpenFolderRequest(BaseModel):
     target: str  # "projects" | "backups" | "exports" | "documents_fifa" | "project_assets" | "custom"
     project_id: str | None = None
     path: str | None = None
+
+
+class CloseGuardRequest(BaseModel):
+    should_confirm: bool = False
+    has_unsaved: bool = False
+    project_name: str = ""
+    locale: str = "pt-BR"
+
+
+_CLOSE_GUARD_LOCK = threading.Lock()
+_CLOSE_GUARD_STATE: dict[str, Any] = {
+    "should_confirm": False,
+    "has_unsaved": False,
+    "project_name": "",
+    "locale": "pt-BR",
+    "force_close": False,
+}
+
+
+def get_close_guard_state() -> dict[str, Any]:
+    with _CLOSE_GUARD_LOCK:
+        return dict(_CLOSE_GUARD_STATE)
+
+
+def set_force_close(value: bool) -> None:
+    with _CLOSE_GUARD_LOCK:
+        _CLOSE_GUARD_STATE["force_close"] = bool(value)
 
 
 def _discover_lan_dbs(db_dir: Path) -> list[dict[str, str]]:
@@ -400,10 +428,23 @@ def api_open_folder(body: OpenFolderRequest):
     }
 
 
+@router.post("/close-guard")
+def api_system_close_guard(body: CloseGuardRequest) -> dict[str, Any]:
+    """Sincroniza com o launcher desktop se há edição ativa ou alterações não salvas."""
+    with _CLOSE_GUARD_LOCK:
+        _CLOSE_GUARD_STATE["should_confirm"] = bool(body.should_confirm)
+        _CLOSE_GUARD_STATE["has_unsaved"] = bool(body.has_unsaved)
+        _CLOSE_GUARD_STATE["project_name"] = (body.project_name or "").strip()
+        _CLOSE_GUARD_STATE["locale"] = (body.locale or "pt-BR").strip()
+        if not body.should_confirm:
+            _CLOSE_GUARD_STATE["force_close"] = False
+    return {"ok": True}
+
+
 @router.post("/exit")
 def api_system_exit() -> dict[str, Any]:
     """Fecha a janela desktop (`pywebview`) com segurança quando rodando no `.exe`."""
-    import threading
+    set_force_close(True)
 
     try:
         import webview  # type: ignore[import-not-found]
@@ -423,6 +464,7 @@ def api_system_exit() -> dict[str, Any]:
         }
 
     def _close_windows() -> None:
+        set_force_close(True)
         for win in windows:
             try:
                 win.destroy()

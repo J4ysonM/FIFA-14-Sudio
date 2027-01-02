@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   ClipboardList,
@@ -8,6 +8,7 @@ import {
   Search,
   UserCheck,
 } from 'lucide-react';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -110,6 +111,24 @@ export function WorldView({ projectId, onNotify, onChanged }: WorldViewProps) {
   const [managers, setManagers] = useState<ManagerItem[]>([]);
   const [selectedManagerId, setSelectedManagerId] = useState<number | null>(null);
   const [mgDraft, setMgDraft] = useState<ManagerItem | null>(null);
+
+  const isWorldDirty = useMemo(() => {
+    if (fmDraft) {
+      const origFm = formations.find((f) => f.formationid === fmDraft.formationid);
+      if (!origFm || JSON.stringify(fmDraft) !== JSON.stringify(origFm)) return true;
+    }
+    if (stDraft) {
+      const origSt = stadiums.find((s) => s.stadiumid === stDraft.stadiumid);
+      if (!origSt || JSON.stringify(stDraft) !== JSON.stringify(origSt)) return true;
+    }
+    if (mgDraft) {
+      const origMg = managers.find((m) => m.managerid === mgDraft.managerid);
+      if (!origMg || JSON.stringify(mgDraft) !== JSON.stringify(origMg)) return true;
+    }
+    return false;
+  }, [fmDraft, formations, stDraft, stadiums, mgDraft, managers]);
+
+  useReportUnsaved('world', isWorldDirty);
 
   const loadAll = useCallback(
     async (syncFirst = false) => {
@@ -323,6 +342,35 @@ export function WorldView({ projectId, onNotify, onChanged }: WorldViewProps) {
       setSaving(false);
     }
   };
+
+  const saveActionsRef = useRef({
+    handleSaveFormation,
+    handleSaveStadium,
+    handleSaveManager,
+  });
+  saveActionsRef.current = {
+    handleSaveFormation,
+    handleSaveStadium,
+    handleSaveManager,
+  };
+
+  useEffect(() => {
+    const onGlobalSave = (e: Event) => {
+      if (saving || !isWorldDirty) return;
+      if (subTab === 'formations' && fmDraft) {
+        e.preventDefault();
+        void saveActionsRef.current.handleSaveFormation();
+      } else if (subTab === 'stadiums' && stDraft) {
+        e.preventDefault();
+        void saveActionsRef.current.handleSaveStadium();
+      } else if (subTab === 'managers' && mgDraft) {
+        e.preventDefault();
+        void saveActionsRef.current.handleSaveManager();
+      }
+    };
+    window.addEventListener('fifa14:save', onGlobalSave);
+    return () => window.removeEventListener('fifa14:save', onGlobalSave);
+  }, [saving, isWorldDirty, subTab, fmDraft, stDraft, mgDraft]);
 
   const handleNewManager = () => {
     setSelectedManagerId(0);

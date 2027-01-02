@@ -24,6 +24,7 @@ import {
   WEAK_FOOT_OPTIONS,
   WINTER_ACC_OPTIONS,
 } from '../lib/fifa';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -149,7 +150,10 @@ export function PlayerCm14Editor({
   });
   const [cols, setCols] = useState<Record<string, number>>({});
   const [rawMeta, setRawMeta] = useState<RawMetaDraft>(() => buildRawMeta(undefined));
+  const [isDirty, setIsDirty] = useState(false);
   const [failedImgUrls, setFailedImgUrls] = useState<Record<string, true>>({});
+
+  useReportUnsaved('player-cm14', isDirty);
 
   const markImgFailed = useCallback((url: string) => {
     setFailedImgUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
@@ -196,6 +200,7 @@ export function PlayerCm14Editor({
       }
       setCols(numericCols);
       setRawMeta(buildRawMeta(data.raw_json));
+      setIsDirty(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Erro ao carregar jogador.');
     } finally {
@@ -208,11 +213,21 @@ export function PlayerCm14Editor({
   }, [loadDetail]);
 
   const setCol = (key: string, value: number) => {
+    setIsDirty(true);
     setCols((prev) => ({ ...prev, [key]: value }));
   };
 
   const setMeta = <K extends keyof RawMetaDraft>(key: K, value: RawMetaDraft[K]) => {
+    setIsDirty(true);
     setRawMeta((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const setNameField = (
+    key: 'firstname' | 'lastname' | 'commonname' | 'playerjerseyname',
+    value: string,
+  ) => {
+    setIsDirty(true);
+    setNames((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSave = useCallback(async () => {
@@ -260,6 +275,7 @@ export function PlayerCm14Editor({
       }
       const updated = await api.updatePlayer(projectId, detail.playerid, payload);
       setDetail(updated);
+      setIsDirty(false);
       const displayName =
         updated.commonname || `${updated.firstname} ${updated.lastname}`.trim() || `ID ${updated.playerid}`;
       onSaved(`Jogador "${displayName}" salvo.`, updated);
@@ -470,7 +486,7 @@ export function PlayerCm14Editor({
                       <input
                         type="text"
                         value={names.firstname}
-                        onChange={(e) => setNames({ ...names, firstname: e.target.value })}
+                        onChange={(e) => setNameField('firstname', e.target.value)}
                         className="h-6 border border-[#adadad] bg-white px-1.5 outline-none focus:border-[#0078d7]"
                       />
                     </div>
@@ -479,7 +495,7 @@ export function PlayerCm14Editor({
                       <input
                         type="text"
                         value={names.lastname}
-                        onChange={(e) => setNames({ ...names, lastname: e.target.value })}
+                        onChange={(e) => setNameField('lastname', e.target.value)}
                         className="h-6 border border-[#adadad] bg-white px-1.5 outline-none focus:border-[#0078d7]"
                       />
                     </div>
@@ -488,7 +504,7 @@ export function PlayerCm14Editor({
                       <input
                         type="text"
                         value={names.commonname}
-                        onChange={(e) => setNames({ ...names, commonname: e.target.value })}
+                        onChange={(e) => setNameField('commonname', e.target.value)}
                         className="h-6 border border-[#adadad] bg-white px-1.5 outline-none focus:border-[#0078d7]"
                       />
                     </div>
@@ -497,7 +513,7 @@ export function PlayerCm14Editor({
                       <input
                         type="text"
                         value={names.playerjerseyname}
-                        onChange={(e) => setNames({ ...names, playerjerseyname: e.target.value })}
+                        onChange={(e) => setNameField('playerjerseyname', e.target.value)}
                         className="h-6 border border-[#adadad] bg-white px-1.5 outline-none focus:border-[#0078d7]"
                       />
                     </div>

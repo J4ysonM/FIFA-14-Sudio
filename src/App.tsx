@@ -5,30 +5,24 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CalendarRange,
+  AlertTriangle,
   Check,
   ChevronRight,
-  ClipboardList,
   Copy,
-  FileSpreadsheet,
   FolderOpen,
   FolderX,
   Globe,
-  HardDriveUpload,
-  History,
   LogOut,
+  Moon,
   Plus,
   RefreshCw,
   Save,
   Search,
-  Shield,
-  ShieldCheck,
+  Sun,
   Trash2,
-  Trophy,
-  Undo2,
-  UserPlus,
-  Users,
 } from 'lucide-react';
+import { LOCALE_OPTIONS, useI18n, type TranslationKey } from './lib/i18n';
+import { useHasUnsavedChanges } from './lib/unsavedChanges';
 import { ClubsView } from './components/ClubsView';
 import { CompdataView } from './components/CompdataView';
 import { CsvImportView } from './components/CsvImportView';
@@ -36,6 +30,7 @@ import { GeneratorView } from './components/GeneratorView';
 import { HistoryView } from './components/HistoryView';
 import { LanguageView } from './components/LanguageView';
 import { LeaguesView } from './components/LeaguesView';
+import { MenuTabIcon } from './components/MenuIcons';
 import { PatchView } from './components/PatchView';
 import { PlayersView } from './components/PlayersView';
 import { ProjectsView } from './components/ProjectsView';
@@ -50,7 +45,8 @@ import {
 } from './services/api';
 
 type Tab = 'players' | 'leagues' | 'clubs' | 'world' | 'compdata' | 'lang' | 'generator' | 'csv' | 'validation' | 'patch' | 'history' | 'projects';
-type MenuId = 'arquivo' | 'ferramentas' | 'patch' | 'projeto' | 'ajuda' | null;
+type MenuId = 'arquivo' | 'ferramentas' | 'patch' | 'projeto' | 'exibir' | 'ajuda' | null;
+type ThemeMode = 'light' | 'dark';
 
 interface RecentItem {
   id: string;
@@ -72,48 +68,80 @@ interface OpenFifaDialogState {
 
 const LAST_PROJECT_STORAGE_KEY = 'fifa14_studio_last_project';
 const RECENTS_STORAGE_KEY = 'fifa14_studio_recents_v1';
+const THEME_STORAGE_KEY = 'fifa14_studio_theme_v1';
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') {
+      document.documentElement.classList.toggle('dark', saved === 'dark');
+      return saved;
+    }
+  } catch {
+    // localStorage indisponível
+  }
+  return 'light';
+}
 
 const TOOLBAR_ITEMS: Array<{
   id: Tab;
-  label: string;
-  title: string;
-  icon: typeof Users;
+  labelKey: TranslationKey;
+  titleKey: TranslationKey;
   requiresProject: boolean;
 }> = [
-  { id: 'projects', label: 'Projetos', title: 'Abrir ou criar projeto (Ctrl+O)', icon: FolderOpen, requiresProject: false },
-  { id: 'players', label: 'Jogadores', title: 'Grade editável de jogadores (Ctrl+2)', icon: Users, requiresProject: true },
-  { id: 'leagues', label: 'Ligas', title: 'Editar, adicionar e remover ligas (Ctrl+3)', icon: Trophy, requiresProject: true },
-  { id: 'clubs', label: 'Clubes', title: 'Clubes, logos e uniformes / kits (Ctrl+4)', icon: Shield, requiresProject: true },
-  { id: 'world', label: 'Táticas', title: 'Formações/táticas, estádios e treinadores', icon: ClipboardList, requiresProject: true },
-  { id: 'compdata', label: 'Torneios', title: 'Ajuste de compdata (calendário, promoções e torneios)', icon: CalendarRange, requiresProject: true },
-  { id: 'lang', label: 'Idioma', title: 'Nomes nos arquivos de idioma do jogo (por_br.db / eng_us.db)', icon: Globe, requiresProject: true },
-  { id: 'generator', label: 'Gerar', title: 'Geração procedural de jogadores (Ctrl+5)', icon: UserPlus, requiresProject: true },
-  { id: 'csv', label: 'CSV', title: 'Importação em massa via CSV (Ctrl+6)', icon: FileSpreadsheet, requiresProject: true },
-  { id: 'validation', label: 'Validar', title: 'Validar integridade do banco (F5)', icon: ShieldCheck, requiresProject: true },
-  { id: 'patch', label: 'Patch', title: 'Aplicar patch seguro no FIFA 14 / Backup (Ctrl+8)', icon: HardDriveUpload, requiresProject: true },
-  { id: 'history', label: 'Histórico', title: 'Histórico de alterações e Desfazer (Ctrl+9)', icon: History, requiresProject: true },
+  { id: 'projects', labelKey: 'tab.projects', titleKey: 'tab.projectsTitle', requiresProject: false },
+  { id: 'players', labelKey: 'tab.players', titleKey: 'tab.playersTitle', requiresProject: true },
+  { id: 'leagues', labelKey: 'tab.leagues', titleKey: 'tab.leaguesTitle', requiresProject: true },
+  { id: 'clubs', labelKey: 'tab.clubs', titleKey: 'tab.clubsTitle', requiresProject: true },
+  { id: 'world', labelKey: 'tab.world', titleKey: 'tab.worldTitle', requiresProject: true },
+  { id: 'compdata', labelKey: 'tab.compdata', titleKey: 'tab.compdataTitle', requiresProject: true },
+  { id: 'lang', labelKey: 'tab.lang', titleKey: 'tab.langTitle', requiresProject: true },
+  { id: 'generator', labelKey: 'tab.generator', titleKey: 'tab.generatorTitle', requiresProject: true },
+  { id: 'csv', labelKey: 'tab.csv', titleKey: 'tab.csvTitle', requiresProject: true },
+  { id: 'validation', labelKey: 'tab.validation', titleKey: 'tab.validationTitle', requiresProject: true },
+  { id: 'patch', labelKey: 'tab.patch', titleKey: 'tab.patchTitle', requiresProject: true },
+  { id: 'history', labelKey: 'tab.history', titleKey: 'tab.historyTitle', requiresProject: true },
 ];
 
-const LOCAL_START_STEPS = [
+const LOCAL_START_STEPS: Array<{
+  id: string;
+  labelKey: TranslationKey;
+  cmd: string;
+}> = [
   {
     id: 'server',
-    label: '1. Janela 1 do PowerShell (liga o servidor)',
+    labelKey: 'app.offlineStep1',
     cmd: 'cd "C:\\Users\\DELL\\Downloads\\fifa-14-studio"; py -m pip install -r backend\\requirements.txt; py -m uvicorn backend.app.main:app --port 8000',
   },
   {
     id: 'ui',
-    label: '2. Janela 2 do PowerShell (abre a tela visual)',
+    labelKey: 'app.offlineStep2',
     cmd: 'cd "C:\\Users\\DELL\\Downloads\\fifa-14-studio"; npm install --legacy-peer-deps; npm run dev',
   },
 ];
 
 export default function App() {
+  const { locale, setLocale, t } = useI18n();
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [apiVersion, setApiVersion] = useState<string>('0.1.0');
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('projects');
   const [openMenu, setOpenMenu] = useState<MenuId>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // localStorage indisponível
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
   const [showRecentsSubmenu, setShowRecentsSubmenu] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [openingFifa14, setOpeningFifa14] = useState(false);
@@ -138,12 +166,19 @@ export default function App() {
   const [undoBusy, setUndoBusy] = useState(false);
   const [deleteConfirmProject, setDeleteConfirmProject] = useState<ProjectSummary | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [exitingApp, setExitingApp] = useState(false);
   const [newProjectTrigger, setNewProjectTrigger] = useState(0);
-  const [statusMessage, setStatusMessage] = useState<{ kind: 'info' | 'success' | 'error'; text: string }>({
-    kind: 'info',
-    text: 'Pronto',
-  });
+  const [statusMessage, setStatusMessage] = useState<{ kind: 'info' | 'success' | 'error'; text: string }>(
+    () => ({
+      kind: 'info',
+      text: t('status.ready'),
+    }),
+  );
 
+  const hasUnsavedChanges = useHasUnsavedChanges();
+  const shouldConfirmExit = Boolean(activeProjectId) || hasUnsavedChanges;
+  const bypassBeforeUnloadRef = useRef(false);
   const menuBarRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -211,7 +246,7 @@ export default function App() {
     setOpenMenu(null);
     if (!activeProjectId || undoBusy) return;
     if (undoCount === 0) {
-      setStatusMessage({ kind: 'info', text: 'Nenhuma alteração disponível para desfazer.' });
+      setStatusMessage({ kind: 'info', text: t('status.noUndo') });
       return;
     }
     setUndoBusy(true);
@@ -220,26 +255,26 @@ export default function App() {
       setUndoCount(res.undo_count);
       setNextUndo(res.next_undo);
       setPlayersRefreshKey((k) => k + 1);
-      setStatusMessage({ kind: 'success', text: `Desfeito: ${res.summary}` });
+      setStatusMessage({ kind: 'success', text: t('status.undone', { summary: res.summary }) });
     } catch (err) {
       setStatusMessage({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao desfazer última alteração.',
+        text: err instanceof ApiError ? err.message : t('status.undoError'),
       });
     } finally {
       setUndoBusy(false);
     }
-  }, [activeProjectId, undoBusy, undoCount]);
+  }, [activeProjectId, undoBusy, undoCount, t]);
 
   const triggerValidation = useCallback(() => {
     setOpenMenu(null);
     if (!activeProjectId) {
-      setStatusMessage({ kind: 'error', text: 'Abra um projeto antes de validar o banco (Ctrl+O).' });
+      setStatusMessage({ kind: 'error', text: t('status.openBeforeValidate') });
       return;
     }
     setTab('validation');
     setValidationRunKey((k) => k + 1);
-  }, [activeProjectId]);
+  }, [activeProjectId, t]);
 
   const triggerSave = useCallback(() => {
     setOpenMenu(null);
@@ -248,12 +283,10 @@ export default function App() {
     if (unhandled) {
       setStatusMessage({
         kind: 'info',
-        text: activeProjectId
-          ? 'Alterações já salvas no projeto. Para gravar no jogo, use Patch → Aplicar Patch (Ctrl+8).'
-          : 'Abra o FIFA 14 ou um projeto primeiro (Ctrl+O).',
+        text: activeProjectId ? t('status.savedHint') : t('status.openFirstHint'),
       });
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, t]);
 
   const finishOpenProject = useCallback(
     async (
@@ -267,14 +300,16 @@ export default function App() {
       setPlayersRefreshKey((k) => k + 1);
       recordRecent({ id, nome, sourcePath: opts?.sourcePath });
       setTab((prev) => (prev === 'projects' ? 'players' : prev));
+      const formattedTotal = (opts?.total ?? 0).toLocaleString(locale);
       const msg =
         opts?.customMessage ||
-        (opts?.reused
-          ? `FIFA 14 aberto: ${nome} (${(opts.total ?? 0).toLocaleString('pt-BR')} jogadores)`
-          : `FIFA 14 carregado: ${nome} (${(opts?.total ?? 0).toLocaleString('pt-BR')} jogadores)`);
+        t(opts?.reused ? 'status.fifaOpened' : 'status.fifaLoaded', {
+          name: nome,
+          count: formattedTotal,
+        });
       setStatusMessage({ kind: 'success', text: msg });
     },
-    [recordRecent],
+    [recordRecent, locale, t],
   );
 
   const openFifa14WithPayload = useCallback(
@@ -288,7 +323,7 @@ export default function App() {
     }) => {
       setOpenMenu(null);
       setOpeningFifa14(true);
-      setStatusMessage({ kind: 'info', text: 'Localizando e lendo banco do FIFA 14...' });
+      setStatusMessage({ kind: 'info', text: t('status.readingFifa') });
       try {
         const res = await api.openFifa14(payload ?? {});
         if (res.status === 'opened' && res.id) {
@@ -311,7 +346,7 @@ export default function App() {
             projectName: 'FIFA 14',
             forceReimport: Boolean(payload?.force_reimport),
           });
-          setStatusMessage({ kind: 'info', text: res.mensagem || 'Escolha a instalação do FIFA 14.' });
+          setStatusMessage({ kind: 'info', text: res.mensagem || t('status.chooseInstall') });
           return;
         }
         setOpenDialog({
@@ -324,17 +359,17 @@ export default function App() {
           projectName: 'FIFA 14',
           forceReimport: Boolean(payload?.force_reimport),
         });
-        setStatusMessage({ kind: 'info', text: res.mensagem || 'Informe a pasta ou arquivos do FIFA 14.' });
+        setStatusMessage({ kind: 'info', text: res.mensagem || t('status.provideFolderOrFiles') });
       } catch (err) {
         setStatusMessage({
           kind: 'error',
-          text: err instanceof ApiError ? err.message : 'Erro ao abrir o FIFA 14.',
+          text: err instanceof ApiError ? err.message : t('status.openFifaError'),
         });
       } finally {
         setOpeningFifa14(false);
       }
     },
-    [finishOpenProject],
+    [finishOpenProject, t],
   );
 
   const handleOpenSelectLanDb = useCallback(async () => {
@@ -359,7 +394,7 @@ export default function App() {
       const first = detected.installs[0];
       setOpenDialog({
         mode: 'select_lan',
-        message: browse.mensagem || 'Selecione ou informe o arquivo lan.db (ex: por_br.db, eng_us.db).',
+        message: browse.mensagem || t('status.selectLanPrompt'),
         installs: detected.installs,
         fifaPath: first?.fifa_path ?? '',
         metaPath: first?.meta_path ?? '',
@@ -370,12 +405,12 @@ export default function App() {
     } catch (err) {
       setStatusMessage({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao abrir seletor de lan.db.',
+        text: err instanceof ApiError ? err.message : t('status.selectLanError'),
       });
     } finally {
       setOpeningFifa14(false);
     }
-  }, [openFifa14WithPayload]);
+  }, [openFifa14WithPayload, t]);
 
   const handleOpenSelectAll = useCallback(async () => {
     setOpenMenu(null);
@@ -414,18 +449,20 @@ export default function App() {
       // ignorar
     }
     setTab('projects');
-    setStatusMessage({ kind: 'info', text: 'Banco fechado (Vazio)' });
-  }, []);
+    setStatusMessage({ kind: 'info', text: t('status.closed') });
+  }, [t]);
 
-  const handleExitApp = useCallback(async () => {
-    setOpenMenu(null);
+  const performExitNow = useCallback(async () => {
+    setExitingApp(true);
+    bypassBeforeUnloadRef.current = true;
     try {
       const res = await api.exitApp();
       setStatusMessage({
         kind: res.exited ? 'success' : 'info',
-        text: res.mensagem || 'Encerrando o FIFA 14 Studio...',
+        text: res.mensagem || t('status.exiting'),
       });
       if (!res.exited) {
+        setShowExitConfirm(false);
         try {
           window.close();
         } catch {
@@ -433,12 +470,34 @@ export default function App() {
         }
       }
     } catch (err) {
+      bypassBeforeUnloadRef.current = false;
+      setShowExitConfirm(false);
       setStatusMessage({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao encerrar o aplicativo.',
+        text: err instanceof ApiError ? err.message : t('status.exitError'),
       });
+    } finally {
+      setExitingApp(false);
     }
-  }, []);
+  }, [t]);
+
+  const handleExitApp = useCallback(async () => {
+    setOpenMenu(null);
+    if (shouldConfirmExit) {
+      setShowExitConfirm(true);
+      return;
+    }
+    await performExitNow();
+  }, [shouldConfirmExit, performExitNow]);
+
+  const handleSaveAndExit = useCallback(async () => {
+    setExitingApp(true);
+    const ev = new CustomEvent('fifa14:save', { cancelable: true });
+    window.dispatchEvent(ev);
+    window.setTimeout(() => {
+      void performExitNow();
+    }, 550);
+  }, [performExitNow]);
 
   const handleStartNewProject = useCallback(() => {
     setOpenMenu(null);
@@ -446,9 +505,9 @@ export default function App() {
     setNewProjectTrigger((k) => k + 1);
     setStatusMessage({
       kind: 'info',
-      text: 'Preencha um nome abaixo ou abra o FIFA 14 para iniciar um novo projeto.',
+      text: t('status.newProjectHint'),
     });
-  }, []);
+  }, [t]);
 
   const handleConfirmDeleteProject = useCallback(async () => {
     if (!deleteConfirmProject) return;
@@ -479,16 +538,13 @@ export default function App() {
         setNewProjectTrigger((k) => k + 1);
       }
       setDeleteConfirmProject(null);
-      notify(
-        'success',
-        `Projeto "${removed.nome}" excluído com segurança (FIFA 14 original intacto).`,
-      );
+      notify('success', t('status.projectDeleted', { name: removed.nome }));
     } catch (err) {
-      notify('error', err instanceof ApiError ? err.message : 'Erro ao excluir projeto.');
+      notify('error', err instanceof ApiError ? err.message : t('status.projectDeleteError'));
     } finally {
       setDeletingProject(false);
     }
-  }, [activeProjectId, deleteConfirmProject, notify]);
+  }, [activeProjectId, deleteConfirmProject, notify, t]);
 
   // Atalhos globais clássicos de modding FIFA (Ctrl+O, Ctrl+S, F5, Ctrl+1..5, Esc)
   useEffect(() => {
@@ -496,6 +552,8 @@ export default function App() {
       if (e.key === 'Escape') {
         if (openMenu !== null) {
           setOpenMenu(null);
+        } else if (showExitConfirm && !exitingApp) {
+          setShowExitConfirm(false);
         } else if (deleteConfirmProject && !deletingProject) {
           setDeleteConfirmProject(null);
         } else if (openDialog) {
@@ -521,7 +579,7 @@ export default function App() {
         if (backendStatus === 'online') {
           setOpenMenu(null);
           setTab('projects');
-          setStatusMessage({ kind: 'info', text: 'Gerenciador de Projetos (Ctrl+O)' });
+          setStatusMessage({ kind: 'info', text: t('status.projectManagerKey') });
         }
         return;
       }
@@ -575,11 +633,14 @@ export default function App() {
     openMenu,
     deleteConfirmProject,
     deletingProject,
+    showExitConfirm,
+    exitingApp,
     openDialog,
     showAbout,
     triggerSave,
     triggerValidation,
     triggerUndo,
+    t,
   ]);
 
   useEffect(() => {
@@ -606,23 +667,25 @@ export default function App() {
       } catch {
         savedId = null;
       }
-      const nextProject =
-        (savedId ? list.find((p) => p.id === savedId) : undefined) ?? (list.length > 0 ? list[0] : undefined);
+      const nextProject = savedId ? list.find((p) => p.id === savedId) : undefined;
       setActiveProjectId((prev) => {
         if (prev && list.some((p) => p.id === prev)) return prev;
         return nextProject ? nextProject.id : null;
       });
       if (nextProject) {
         setTab((prev) => (prev === 'projects' ? 'players' : prev));
-        setStatusMessage({ kind: 'info', text: `Projeto carregado: ${nextProject.nome}` });
+        setStatusMessage({ kind: 'info', text: t('status.restored', { name: nextProject.nome }) });
       } else {
         setTab('projects');
-        setStatusMessage({ kind: 'info', text: 'Nenhum projeto aberto' });
+        setStatusMessage({
+          kind: 'info',
+          text: list.length > 0 ? t('status.noneOpenChoose') : t('status.noneOpen'),
+        });
       }
     } catch {
       setBackendStatus('offline');
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     bootstrap();
@@ -630,13 +693,45 @@ export default function App() {
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
+  useEffect(() => {
+    if (backendStatus !== 'online') return;
+    void api
+      .setCloseGuard({
+        should_confirm: shouldConfirmExit,
+        has_unsaved: hasUnsavedChanges,
+        project_name: activeProject?.nome ?? '',
+        locale,
+      })
+      .catch(() => {});
+  }, [backendStatus, shouldConfirmExit, hasUnsavedChanges, activeProject?.nome, locale]);
+
+  useEffect(() => {
+    const onCloseRequested = () => {
+      setOpenMenu(null);
+      setShowExitConfirm(true);
+    };
+    window.addEventListener('fifa14:close-requested', onCloseRequested);
+    return () => window.removeEventListener('fifa14:close-requested', onCloseRequested);
+  }, []);
+
+  useEffect(() => {
+    if (!shouldConfirmExit) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (bypassBeforeUnloadRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [shouldConfirmExit]);
+
   const copyCommand = async (id: string, cmd: string) => {
     try {
       await navigator.clipboard.writeText(cmd);
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1800);
     } catch {
-      notify('error', 'Não foi possível copiar automaticamente.');
+      notify('error', t('status.copyFailed'));
     }
   };
 
@@ -655,25 +750,25 @@ export default function App() {
         project_id: target === 'backups' && activeProjectId ? activeProjectId : undefined,
       });
       if (res.opened) {
-        setStatusMessage({ kind: 'success', text: `Pasta aberta no Explorador: ${res.path}` });
+        setStatusMessage({ kind: 'success', text: t('status.folderOpened', { path: res.path }) });
       } else {
         try {
           await navigator.clipboard.writeText(res.path);
           setStatusMessage({
             kind: 'success',
-            text: `Abertura direta só no Windows. Caminho copiado: ${res.path}`,
+            text: t('status.folderWindowsOnly', { path: res.path }),
           });
         } catch {
           setStatusMessage({
             kind: 'info',
-            text: `${res.mensagem || 'Pasta:'} ${res.path}`,
+            text: `${res.mensagem || ''} ${res.path}`.trim(),
           });
         }
       }
     } catch (err) {
       setStatusMessage({
         kind: 'error',
-        text: err instanceof ApiError ? err.message : 'Pasta ainda não encontrada neste computador.',
+        text: err instanceof ApiError ? err.message : t('status.folderNotFound'),
       });
     }
   };
@@ -706,14 +801,70 @@ export default function App() {
   const menuItemClass =
     'flex w-full items-center justify-between px-3 py-1.5 text-left text-[12px] text-[#1a1a1a] hover:bg-[#0078d7] hover:text-white disabled:cursor-not-allowed disabled:text-[#8f96a0] disabled:hover:bg-transparent';
 
+  const topBarControls = (
+    <div className="ml-auto flex items-center gap-1.5">
+      <div
+        role="group"
+        aria-label={t('topbar.languageTitle')}
+        className="inline-flex h-5 items-center overflow-hidden rounded-[2px] border border-[#c5cbd3] bg-[#e9edf2]"
+      >
+        {LOCALE_OPTIONS.map((opt, idx) => {
+          const active = locale === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                setLocale(opt.id);
+                setOpenMenu(null);
+              }}
+              title={opt.label}
+              aria-pressed={active}
+              className={`h-full px-1.5 text-[10px] font-semibold transition-colors ${
+                idx > 0 ? 'border-l border-[#c5cbd3]' : ''
+              } ${
+                active
+                  ? 'bg-[#0078d7] text-white'
+                  : 'text-[#333] hover:bg-[#e5f1fb] hover:text-[#003c74]'
+              }`}
+            >
+              {opt.short}
+            </button>
+          );
+        })}
+      </div>
+
+      <button
+        type="button"
+        onClick={toggleTheme}
+        title={theme === 'dark' ? t('theme.toLight') : t('theme.toDark')}
+        aria-label={theme === 'dark' ? t('theme.toLight') : t('theme.toDark')}
+        className="inline-flex h-5 items-center gap-1.5 rounded-[2px] border border-[#c5cbd3] bg-[#e9edf2] px-2 text-[11px] font-medium text-[#1a1a1a] transition-colors hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+      >
+        {theme === 'dark' ? (
+          <>
+            <Sun className="h-3 w-3 text-[#f59e0b]" />
+            <span>{t('theme.lightShort')}</span>
+          </>
+        ) : (
+          <>
+            <Moon className="h-3 w-3 text-[#005a9e]" />
+            <span>{t('theme.darkShort')}</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+
   if (backendStatus === 'checking') {
     return (
       <div className="flex h-screen flex-col bg-[#d5e3f2]">
         <div className="flex h-7 items-center border-b border-[#c5c5c5] bg-[#f5f6f7] px-2 text-[12px] text-[#333]">
-          FIFA 14 Studio
+          <span>{t('app.name')}</span>
+          {topBarControls}
         </div>
         <div className="flex flex-1 items-center justify-center text-[13px] text-[#2b3a4a]">
-          Carregando banco local...
+          {t('app.checking')}
         </div>
       </div>
     );
@@ -723,23 +874,21 @@ export default function App() {
     return (
       <div className="flex h-screen flex-col bg-[#dce6f2] text-[#1a1f26]">
         <div className="flex h-7 items-center border-b border-[#b9c2cc] bg-[#f5f6f7] px-3 text-[12px] text-[#1a1a1a]">
-          FIFA 14 Studio — Servidor desconectado
+          <span>{t('app.offlineTitle')}</span>
+          {topBarControls}
         </div>
 
         <main className="flex flex-1 items-center justify-center p-6">
           <div className="w-full max-w-2xl border border-[#9aa5b1] bg-[#f5f6f7] shadow-sm">
             <div className="border-b border-[#cfd5dc] bg-[#e9edf2] px-4 py-2.5 text-[13px] font-semibold text-[#1a1f26]">
-              Não foi possível conectar ao servidor local (localhost:8000)
+              {t('app.offlineHeader')}
             </div>
             <div className="space-y-4 bg-white p-5">
-              <p className="text-[13px] text-[#3b4450]">
-                No aplicativo <strong>.exe</strong> isso inicia automaticamente. Se você estiver
-                abrindo pelo navegador, ligue as duas janelas abaixo:
-              </p>
+              <p className="text-[13px] text-[#3b4450]">{t('app.offlineDesc')}</p>
 
               {LOCAL_START_STEPS.map((step) => (
                 <div key={step.id}>
-                  <p className="mb-1 text-[12px] font-medium text-[#333]">{step.label}</p>
+                  <p className="mb-1 text-[12px] font-medium text-[#333]">{t(step.labelKey)}</p>
                   <div className="flex items-start gap-2 border border-[#b9c2cc] bg-[#f8f9fa] p-2.5">
                     <code className="flex-1 break-all font-mono text-[11px] leading-relaxed text-[#1a1f26]">
                       {step.cmd}
@@ -752,12 +901,12 @@ export default function App() {
                       {copiedId === step.id ? (
                         <>
                           <Check className="h-3.5 w-3.5 text-[#15803d]" />
-                          Copiado
+                          {t('app.copied')}
                         </>
                       ) : (
                         <>
                           <Copy className="h-3.5 w-3.5" />
-                          Copiar
+                          {t('app.copy')}
                         </>
                       )}
                     </button>
@@ -772,7 +921,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-4 py-1.5 text-[12px] font-medium text-white hover:bg-[#0063b1]"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  Tentar novamente
+                  {t('app.retry')}
                 </button>
               </div>
             </div>
@@ -791,7 +940,7 @@ export default function App() {
       >
         {renderMenuButton(
           'arquivo',
-          'Arquivo',
+          t('menu.file'),
           <>
             <button
               type="button"
@@ -801,7 +950,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <FolderOpen className="h-3.5 w-3.5 opacity-80" />
-                Abrir - FIFA 14
+                {t('menu.file.openFifa')}
               </span>
             </button>
             <button
@@ -810,7 +959,7 @@ export default function App() {
               onClick={handleOpenSelectLanDb}
               className={menuItemClass}
             >
-              <span className="pl-5">Abrir - Selecionar lan.db</span>
+              <span className="pl-5">{t('menu.file.openLan')}</span>
             </button>
             <button
               type="button"
@@ -818,7 +967,7 @@ export default function App() {
               onClick={handleOpenSelectAll}
               className={menuItemClass}
             >
-              <span className="pl-5">Abrir - Selecionar tudo</span>
+              <span className="pl-5">{t('menu.file.openAll')}</span>
             </button>
             <div
               className="relative"
@@ -830,7 +979,7 @@ export default function App() {
                 onClick={() => setShowRecentsSubmenu((v) => !v)}
                 className={menuItemClass}
               >
-                <span className="pl-5">Abrir - Recentes</span>
+                <span className="pl-5">{t('menu.file.recents')}</span>
                 <ChevronRight className="ml-4 h-3.5 w-3.5 opacity-75" />
               </button>
               {showRecentsSubmenu && (
@@ -852,7 +1001,7 @@ export default function App() {
                     if (fallbackList.length === 0) {
                       return (
                         <div className="px-3 py-1.5 text-[12px] text-[#7a828c]">
-                          Nenhum FIFA 14 recente
+                          {t('menu.file.noRecents')}
                         </div>
                       );
                     }
@@ -872,7 +1021,7 @@ export default function App() {
                           });
                           setStatusMessage({
                             kind: 'info',
-                            text: `Projeto aberto: ${match?.nome || item.nome}`,
+                            text: t('status.opened', { name: match?.nome || item.nome }),
                           });
                         }}
                         className={menuItemClass}
@@ -903,7 +1052,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Save className="h-3.5 w-3.5 opacity-80" />
-                Salvar
+                {t('menu.file.save')}
               </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+S</span>
             </button>
@@ -913,7 +1062,7 @@ export default function App() {
               onClick={() => navigate('patch')}
               className={menuItemClass}
             >
-              <span className="pl-5">Aplicar alterações no FIFA 14...</span>
+              <span className="pl-5">{t('menu.file.applyPatch')}</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+8</span>
             </button>
 
@@ -926,7 +1075,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Plus className="h-3.5 w-3.5 opacity-80" />
-                Novo projeto...
+                {t('menu.file.newProject')}
               </span>
             </button>
             <button
@@ -934,7 +1083,7 @@ export default function App() {
               onClick={() => navigate('projects')}
               className={menuItemClass}
             >
-              <span className="pl-5">Gerenciador de Projetos...</span>
+              <span className="pl-5">{t('menu.file.projectManager')}</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+O</span>
             </button>
             <button
@@ -949,7 +1098,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Trash2 className="h-3.5 w-3.5 opacity-80" />
-                Excluir projeto atual...
+                {t('menu.file.deleteCurrent')}
               </span>
             </button>
             <button
@@ -958,7 +1107,7 @@ export default function App() {
               onClick={() => navigate('csv')}
               className={menuItemClass}
             >
-              <span className="pl-5">Importar CSV...</span>
+              <span className="pl-5">{t('menu.file.importCsv')}</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+6</span>
             </button>
             <button
@@ -967,7 +1116,7 @@ export default function App() {
               onClick={triggerUndo}
               className={menuItemClass}
             >
-              <span className="pl-5">Desfazer última ação</span>
+              <span className="pl-5">{t('menu.file.undo')}</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+Z</span>
             </button>
             <button
@@ -976,7 +1125,7 @@ export default function App() {
               onClick={() => navigate('history')}
               className={menuItemClass}
             >
-              <span className="pl-5">Histórico de alterações</span>
+              <span className="pl-5">{t('menu.file.history')}</span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+9</span>
             </button>
 
@@ -990,7 +1139,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <FolderX className="h-3.5 w-3.5 opacity-80" />
-                Fechar
+                {t('menu.file.close')}
               </span>
             </button>
             <button
@@ -1000,7 +1149,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <LogOut className="h-3.5 w-3.5 opacity-80" />
-                Sair
+                {t('menu.file.exit')}
               </span>
             </button>
           </>,
@@ -1008,7 +1157,7 @@ export default function App() {
 
         {renderMenuButton(
           'ferramentas',
-          'Ferramentas',
+          t('menu.tools'),
           <>
             <button
               type="button"
@@ -1016,7 +1165,10 @@ export default function App() {
               onClick={() => navigate('players')}
               className={menuItemClass}
             >
-              <span>Editor de Jogadores</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="players" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.players')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+2</span>
             </button>
             <button
@@ -1025,7 +1177,10 @@ export default function App() {
               onClick={() => navigate('leagues')}
               className={menuItemClass}
             >
-              <span>Editor de Ligas</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="leagues" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.leagues')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+3</span>
             </button>
             <button
@@ -1034,8 +1189,44 @@ export default function App() {
               onClick={() => navigate('clubs')}
               className={menuItemClass}
             >
-              <span>Clubes, Kits &amp; Logos</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="clubs" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.clubs')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+4</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={() => navigate('world')}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="world" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.world')}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={() => navigate('compdata')}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="compdata" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.compdata')}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!activeProjectId}
+              onClick={() => navigate('lang')}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="lang" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.lang')}
+              </span>
             </button>
             <div className="my-1 border-t border-[#d8dde3]" />
             <button
@@ -1044,7 +1235,10 @@ export default function App() {
               onClick={() => navigate('generator')}
               className={menuItemClass}
             >
-              <span>Gerador Procedural...</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="generator" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.generator')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+5</span>
             </button>
             <button
@@ -1053,7 +1247,10 @@ export default function App() {
               onClick={() => navigate('csv')}
               className={menuItemClass}
             >
-              <span>Importador em Massa (CSV)</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="csv" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.csv')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+6</span>
             </button>
             <div className="my-1 border-t border-[#d8dde3]" />
@@ -1063,7 +1260,10 @@ export default function App() {
               onClick={triggerValidation}
               className={menuItemClass}
             >
-              <span>Validar Integridade do Banco</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="validation" size="menu" disabled={!activeProjectId} />
+                {t('menu.tools.validate')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">F5</span>
             </button>
           </>,
@@ -1071,7 +1271,7 @@ export default function App() {
 
         {renderMenuButton(
           'patch',
-          'Patch',
+          t('menu.patch'),
           <>
             <button
               type="button"
@@ -1079,7 +1279,10 @@ export default function App() {
               onClick={() => navigate('patch')}
               className={menuItemClass}
             >
-              <span>Aplicar / Exportar Patch...</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="patch" size="menu" disabled={!activeProjectId} />
+                {t('menu.patch.apply')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">Ctrl+8</span>
             </button>
             <button
@@ -1088,7 +1291,10 @@ export default function App() {
               onClick={triggerValidation}
               className={menuItemClass}
             >
-              <span>Validar antes de exportar</span>
+              <span className="inline-flex items-center gap-2">
+                <MenuTabIcon id="validation" size="menu" disabled={!activeProjectId} />
+                {t('menu.patch.validate')}
+              </span>
               <span className="ml-6 font-mono text-[11px] opacity-70">F5</span>
             </button>
           </>,
@@ -1096,7 +1302,7 @@ export default function App() {
 
         {renderMenuButton(
           'projeto',
-          'Projeto',
+          t('menu.project'),
           <>
             <button
               type="button"
@@ -1105,7 +1311,7 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Plus className="h-3.5 w-3.5 opacity-80" />
-                Novo projeto...
+                {t('menu.file.newProject')}
               </span>
             </button>
             <button
@@ -1120,12 +1326,14 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Trash2 className="h-3.5 w-3.5 opacity-80" />
-                Excluir projeto atual...
+                {t('menu.file.deleteCurrent')}
               </span>
             </button>
             <div className="my-1 border-t border-[#d8dde3]" />
             {projects.length === 0 ? (
-              <div className="px-3 py-1.5 text-[12px] text-[#7a828c]">Nenhum projeto salvo</div>
+              <div className="px-3 py-1.5 text-[12px] text-[#7a828c]">
+                {t('menu.project.noneSaved')}
+              </div>
             ) : (
               projects.map((p) => (
                 <button
@@ -1135,7 +1343,7 @@ export default function App() {
                     setActiveProjectId(p.id);
                     setTab('players');
                     setOpenMenu(null);
-                    setStatusMessage({ kind: 'info', text: `Projeto aberto: ${p.nome}` });
+                    setStatusMessage({ kind: 'info', text: t('status.opened', { name: p.nome }) });
                   }}
                   className={menuItemClass}
                 >
@@ -1150,35 +1358,91 @@ export default function App() {
               onClick={() => openFolderShortcut('projects')}
               className={menuItemClass}
             >
-              Abrir pasta de Projetos
+              {t('menu.project.openProjectsFolder')}
             </button>
             <button
               type="button"
               onClick={() => openFolderShortcut('backups')}
               className={menuItemClass}
             >
-              Abrir pasta de Backups
+              {t('menu.project.openBackupsFolder')}
             </button>
             <button
               type="button"
               onClick={() => openFolderShortcut('exports')}
               className={menuItemClass}
             >
-              Abrir pasta de Exportados
+              {t('menu.project.openExportsFolder')}
             </button>
             <button
               type="button"
               onClick={() => openFolderShortcut('documents_fifa')}
               className={menuItemClass}
             >
-              Abrir Documentos / FIFA 14
+              {t('menu.project.openDocsFifa')}
             </button>
           </>,
         )}
 
         {renderMenuButton(
+          'exibir',
+          t('menu.view'),
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setTheme('light');
+                setOpenMenu(null);
+              }}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Sun className="h-3.5 w-3.5 opacity-85" />
+                {t('theme.lightMenu')}
+              </span>
+              {theme === 'light' && <Check className="ml-4 h-3.5 w-3.5 shrink-0" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTheme('dark');
+                setOpenMenu(null);
+              }}
+              className={menuItemClass}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Moon className="h-3.5 w-3.5 opacity-85" />
+                {t('theme.darkMenu')}
+              </span>
+              {theme === 'dark' && <Check className="ml-4 h-3.5 w-3.5 shrink-0" />}
+            </button>
+            <div className="my-1 border-t border-[#d8dde3]" />
+            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b7280]">
+              {t('menu.languageSubheader')}
+            </div>
+            {LOCALE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setLocale(opt.id);
+                  setOpenMenu(null);
+                }}
+                className={menuItemClass}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Globe className="h-3.5 w-3.5 opacity-80" />
+                  {opt.label}
+                </span>
+                {locale === opt.id && <Check className="ml-4 h-3.5 w-3.5 shrink-0" />}
+              </button>
+            ))}
+          </>,
+        )}
+
+        {renderMenuButton(
           'ajuda',
-          'Ajuda',
+          t('menu.help'),
           <button
             type="button"
             onClick={() => {
@@ -1187,15 +1451,17 @@ export default function App() {
             }}
             className={menuItemClass}
           >
-            Sobre o FIFA 14 Studio...
+            {t('menu.help.about')}
           </button>,
         )}
+
+        {topBarControls}
       </div>
 
       {/* Barra de ícones horizontal clássica (estilo Creation Master 14) */}
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#adb5bd] bg-[#f0f0f0] px-2 py-1.5 select-none">
         <div className="flex items-center gap-0.5 overflow-x-auto">
-          {TOOLBAR_ITEMS.map(({ id, label, title, icon: Icon, requiresProject }, idx) => {
+          {TOOLBAR_ITEMS.map(({ id, labelKey, titleKey, requiresProject }, idx) => {
             const disabled = requiresProject && !activeProjectId;
             const active = tab === id;
             return (
@@ -1204,7 +1470,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={disabled}
-                  title={title}
+                  title={t(titleKey)}
                   onClick={() => setTab(id)}
                   className={`flex min-w-[68px] flex-col items-center justify-center gap-1 rounded-[2px] border px-2.5 py-1.5 text-[11px] transition-all duration-150 ease-out whitespace-nowrap shrink-0 ${
                     active
@@ -1214,17 +1480,8 @@ export default function App() {
                         : 'border-transparent text-[#24292f] hover:border-[#b4cce2] hover:bg-[#e8f2fc]'
                   }`}
                 >
-                  <Icon
-                    className={`h-6 w-6 stroke-[1.6] transition-colors duration-150 ${
-                      disabled
-                        ? 'text-[#aeb5be]'
-                        : active
-                          ? 'text-[#005a9e]'
-                          : 'text-[#3c4856]'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>{label}</span>
+                  <MenuTabIcon id={id} size="toolbar" disabled={disabled} />
+                  <span>{t(labelKey)}</span>
                 </button>
               </div>
             );
@@ -1235,8 +1492,8 @@ export default function App() {
             disabled={!activeProjectId || undoCount === 0 || undoBusy}
             title={
               nextUndo
-                ? `Desfazer: ${nextUndo.summary} (Ctrl+Z)`
-                : 'Nenhuma alteração disponível para desfazer (Ctrl+Z)'
+                ? t('tab.undoTitle', { summary: nextUndo.summary })
+                : t('tab.undoEmptyTitle')
             }
             onClick={triggerUndo}
             className={`relative flex min-w-[68px] shrink-0 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2.5 py-1.5 text-[11px] transition-colors ${
@@ -1245,22 +1502,22 @@ export default function App() {
                 : 'border-transparent text-[#24292f] hover:border-[#b4cce2] hover:bg-[#e8f2fc]'
             }`}
           >
-            <Undo2
-              className={`h-6 w-6 stroke-[1.6] ${
-                !activeProjectId || undoCount === 0 || undoBusy
-                  ? 'text-[#aeb5be]'
-                  : 'text-[#005a9e]'
-              }`}
-              aria-hidden="true"
+            <MenuTabIcon
+              id="undo"
+              size="toolbar"
+              disabled={!activeProjectId || undoCount === 0 || undoBusy}
             />
-            <span>Desfazer{undoCount > 0 ? ` (${undoCount})` : ''}</span>
+            <span>
+              {t('tab.undo')}
+              {undoCount > 0 ? ` (${undoCount})` : ''}
+            </span>
           </button>
         </div>
 
         {/* Seletor discreto do projeto ativo + ações rápidas */}
         <div className="hidden items-center gap-1.5 pr-1 sm:flex">
           <label htmlFor="active-project-select" className="whitespace-nowrap text-[12px] text-[#495057]">
-            Projeto:
+            {t('topbar.projectLabel')}
           </label>
           <select
             id="active-project-select"
@@ -1270,14 +1527,14 @@ export default function App() {
               setActiveProjectId(id);
               const found = projects.find((p) => p.id === id);
               if (found) {
-                setStatusMessage({ kind: 'info', text: `Projeto aberto: ${found.nome}` });
+                setStatusMessage({ kind: 'info', text: t('status.opened', { name: found.nome }) });
                 if (tab === 'projects') setTab('players');
               }
             }}
             className="h-7 min-w-[160px] rounded-[2px] border border-[#adadad] bg-white px-2 text-[12px] text-[#1a1a1a] outline-none focus:border-[#0078d7]"
           >
             {projects.length === 0 ? (
-              <option value="">(Nenhum projeto)</option>
+              <option value="">{t('topbar.noProjectOption')}</option>
             ) : (
               projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1289,11 +1546,11 @@ export default function App() {
           <button
             type="button"
             onClick={handleStartNewProject}
-            title="Criar um novo projeto"
+            title={t('topbar.newTitle')}
             className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] font-medium text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
           >
             <Plus className="h-3.5 w-3.5 text-[#005a9e]" />
-            Novo
+            {t('topbar.new')}
           </button>
           <button
             type="button"
@@ -1301,13 +1558,13 @@ export default function App() {
             onClick={() => activeProject && setDeleteConfirmProject(activeProject)}
             title={
               activeProject
-                ? `Excluir o projeto "${activeProject.nome}" e começar outro`
-                : 'Nenhum projeto ativo para excluir'
+                ? t('topbar.deleteTitle', { name: activeProject.nome })
+                : t('topbar.deleteEmptyTitle')
             }
             className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#adadad] bg-[#e1e1e1] px-2 text-[11px] font-medium text-[#991b1b] hover:border-[#dc2626] hover:bg-[#fef2f2] disabled:cursor-not-allowed disabled:text-[#98a0aa] disabled:hover:border-[#adadad] disabled:hover:bg-[#e1e1e1]"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            Excluir
+            {t('topbar.delete')}
           </button>
         </div>
       </div>
@@ -1343,7 +1600,7 @@ export default function App() {
                   nome: found.nome,
                   sourcePath: found.source_db_path || found.fifa_path,
                 });
-                setStatusMessage({ kind: 'info', text: `Projeto aberto: ${found.nome}` });
+                setStatusMessage({ kind: 'info', text: t('status.opened', { name: found.nome }) });
               }
               setTab('players');
             }}
@@ -1360,7 +1617,7 @@ export default function App() {
                 });
               }
               setTab('players');
-              notify('success', `Projeto criado com ${total.toLocaleString('pt-BR')} jogadores.`);
+              notify('success', t('status.projectCreated', { count: total.toLocaleString(locale) }));
             }}
             onDeleted={async (id, nome) => {
               const list = await api.listProjects();
@@ -1384,7 +1641,7 @@ export default function App() {
                 }
                 setTab('projects');
               }
-              notify('success', `Projeto "${nome}" excluído com segurança (FIFA 14 original intacto).`);
+              notify('success', t('status.projectDeleted', { name: nome }));
             }}
             onNotify={notify}
           />
@@ -1487,7 +1744,9 @@ export default function App() {
           {statusMessage.text}
         </span>
         <span className="ml-4 shrink-0 whitespace-nowrap text-[#555]">
-          {activeProject ? `${activeProject.nome} · Banco isolado` : 'Vazio'}
+          {activeProject
+            ? t('status.isolatedSuffix', { name: activeProject.nome })
+            : t('status.empty')}
         </span>
       </footer>
 
@@ -1497,16 +1756,16 @@ export default function App() {
           className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Abrir FIFA 14"
+          aria-label={t('dialog.open.submit')}
         >
           <div className="modal-panel-fade w-full max-w-xl border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
               <span>
                 {openDialog.mode === 'install_picker'
-                  ? 'Abrir - FIFA 14 (Selecionar instalação)'
+                  ? t('dialog.open.installPicker')
                   : openDialog.mode === 'select_lan'
-                    ? 'Abrir - Selecionar lan.db'
-                    : 'Abrir - Selecionar tudo (FIFA 14)'}
+                    ? t('dialog.open.selectLan')
+                    : t('dialog.open.selectAll')}
               </span>
               <button
                 type="button"
@@ -1528,7 +1787,7 @@ export default function App() {
               {openDialog.installs.length > 0 && (
                 <div className="space-y-1.5 border border-[#c5cbd3] bg-white p-2.5">
                   <div className="text-[11px] font-semibold text-[#333]">
-                    Instalações encontradas neste computador:
+                    {t('dialog.open.foundInstalls')}
                   </div>
                   {openDialog.installs.map((inst) => (
                     <div
@@ -1564,7 +1823,9 @@ export default function App() {
                         }}
                         className="border border-[#005a9e] bg-[#0078d7] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
                       >
-                        {openDialog.mode === 'install_picker' ? 'Abrir esta' : 'Preencher'}
+                        {openDialog.mode === 'install_picker'
+                          ? t('dialog.open.openThis')
+                          : t('dialog.open.fill')}
                       </button>
                     </div>
                   ))}
@@ -1575,7 +1836,7 @@ export default function App() {
                 <div className="space-y-2.5 border border-[#c5cbd3] bg-white p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e9ee] pb-2">
                     <span className="text-[11px] text-[#495057]">
-                      Ou escolha a pasta principal do FIFA 14 para preencher tudo:
+                      {t('dialog.open.orFolder')}
                     </span>
                     <button
                       type="button"
@@ -1585,7 +1846,7 @@ export default function App() {
                         try {
                           const res = await api.browseFile({ kind: 'folder' });
                           if (res.unsupported) {
-                            notify('error', res.mensagem || 'Seletor indisponível neste ambiente.');
+                            notify('error', res.mensagem || t('status.browseUnsupported'));
                             return;
                           }
                           if (res.cancelled || !res.path) return;
@@ -1599,7 +1860,7 @@ export default function App() {
                                   }
                                 : null,
                             );
-                            notify('success', 'fifa_ng_db.db e XML encontrados na pasta!');
+                            notify('success', t('status.dbAndXmlFound'));
                           } else {
                             await openFifa14WithPayload({
                               install_dir: res.path,
@@ -1607,7 +1868,10 @@ export default function App() {
                             });
                           }
                         } catch (err) {
-                          notify('error', err instanceof ApiError ? err.message : 'Erro ao procurar pasta.');
+                          notify(
+                            'error',
+                            err instanceof ApiError ? err.message : t('status.browseFolderError'),
+                          );
                         } finally {
                           setDialogBrowsing(null);
                         }
@@ -1615,14 +1879,14 @@ export default function App() {
                       className="inline-flex h-6 items-center gap-1 border border-[#0078d7] bg-[#e5f1fb] px-2.5 text-[11px] font-medium text-[#003c74] hover:bg-[#cce4f7] disabled:opacity-50"
                     >
                       <Search className="h-3 w-3" />
-                      {dialogBrowsing === 'folder' ? '...' : 'Procurar pasta do FIFA 14...'}
+                      {dialogBrowsing === 'folder' ? '...' : t('dialog.open.browseFolder')}
                     </button>
                   </div>
 
                   {openDialog.mode === 'select_lan' && (
                     <div>
                       <label className="block text-[11px] font-medium text-[#333]">
-                        Arquivo lan.db (idioma ou banco .db)
+                        {t('dialog.open.lanLabel')}
                         <div className="mt-1 flex gap-1">
                           <input
                             type="text"
@@ -1630,7 +1894,7 @@ export default function App() {
                             onChange={(e) =>
                               setOpenDialog((c) => (c ? { ...c, lanDbPath: e.target.value } : null))
                             }
-                            placeholder="ex: C:\Games\FIFA 14\Game\data\loc\por_br.db"
+                            placeholder={t('dialog.open.lanPlaceholder')}
                             className="h-7 min-w-0 flex-1 border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
                           />
                           <button
@@ -1663,7 +1927,7 @@ export default function App() {
                             }}
                             className="h-7 shrink-0 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
                           >
-                            {dialogBrowsing === 'lan' ? '...' : 'Procurar...'}
+                            {dialogBrowsing === 'lan' ? '...' : t('dialog.open.browse')}
                           </button>
                         </div>
                       </label>
@@ -1687,7 +1951,7 @@ export default function App() {
                   )}
 
                   <label className="block text-[11px] font-medium text-[#333]">
-                    Banco principal (fifa_ng_db.db)
+                    {t('dialog.open.dbLabel')}
                     <div className="mt-1 flex gap-1">
                       <input
                         type="text"
@@ -1695,7 +1959,7 @@ export default function App() {
                         onChange={(e) =>
                           setOpenDialog((c) => (c ? { ...c, fifaPath: e.target.value } : null))
                         }
-                        placeholder="ex: C:\Games\FIFA 14\Game\data\db\fifa_ng_db.db (opcional se usar lan.db)"
+                        placeholder={t('dialog.open.dbPlaceholder')}
                         className="h-7 min-w-0 flex-1 border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
                       />
                       <button
@@ -1727,13 +1991,13 @@ export default function App() {
                         }}
                         className="h-7 shrink-0 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
                       >
-                        {dialogBrowsing === 'db' ? '...' : 'Procurar...'}
+                        {dialogBrowsing === 'db' ? '...' : t('dialog.open.browse')}
                       </button>
                     </div>
                   </label>
 
                   <label className="block text-[11px] font-medium text-[#333]">
-                    Metadados XML (fifa_ng_db-meta.xml)
+                    {t('dialog.open.xmlLabel')}
                     <div className="mt-1 flex gap-1">
                       <input
                         type="text"
@@ -1741,7 +2005,7 @@ export default function App() {
                         onChange={(e) =>
                           setOpenDialog((c) => (c ? { ...c, metaPath: e.target.value } : null))
                         }
-                        placeholder="ex: C:\Games\FIFA 14\Game\data\db\fifa_ng_db-meta.xml (auto se na mesma pasta)"
+                        placeholder={t('dialog.open.xmlPlaceholder')}
                         className="h-7 min-w-0 flex-1 border border-[#adadad] bg-white px-2 font-mono text-[11px] text-[#111] outline-none focus:border-[#0078d7]"
                       />
                       <button
@@ -1765,14 +2029,14 @@ export default function App() {
                         }}
                         className="h-7 shrink-0 border border-[#adadad] bg-[#e1e1e1] px-2.5 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
                       >
-                        {dialogBrowsing === 'xml' ? '...' : 'Procurar...'}
+                        {dialogBrowsing === 'xml' ? '...' : t('dialog.open.browse')}
                       </button>
                     </div>
                   </label>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="block text-[11px] text-[#333]">
-                      Nome na lista (opcional)
+                      {t('dialog.open.nameOpt')}
                       <input
                         type="text"
                         value={openDialog.projectName}
@@ -1791,7 +2055,7 @@ export default function App() {
                           setOpenDialog((c) => (c ? { ...c, forceReimport: e.target.checked } : null))
                         }
                       />
-                      Recarregar dados do disco (se já aberto)
+                      {t('dialog.open.forceReload')}
                     </label>
                   </div>
                 </div>
@@ -1806,7 +2070,7 @@ export default function App() {
                       setOpenDialog((c) => (c ? { ...c, forceReimport: e.target.checked } : null))
                     }
                   />
-                  Recarregar dados do disco ao abrir
+                  {t('dialog.open.forceReloadPicker')}
                 </label>
               )}
 
@@ -1817,7 +2081,7 @@ export default function App() {
                   onClick={() => setOpenDialog(null)}
                   className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[12px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
                 >
-                  Cancelar
+                  {t('dialog.open.cancel')}
                 </button>
                 {openDialog.mode !== 'install_picker' && (
                   <button
@@ -1834,7 +2098,7 @@ export default function App() {
                     }
                     className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
                   >
-                    {openingFifa14 ? 'Abrindo...' : 'Abrir FIFA 14'}
+                    {openingFifa14 ? t('dialog.open.opening') : t('dialog.open.submit')}
                   </button>
                 )}
               </div>
@@ -1849,11 +2113,11 @@ export default function App() {
           className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Sobre o FIFA 14 Studio"
+          aria-label={t('dialog.about.title')}
         >
           <div className="modal-panel-fade w-full max-w-sm border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
-              <span>Sobre o FIFA 14 Studio</span>
+              <span>{t('dialog.about.title')}</span>
               <button
                 type="button"
                 onClick={() => setShowAbout(false)}
@@ -1871,21 +2135,17 @@ export default function App() {
                 />
                 <div>
                   <p className="text-[14px] font-semibold">FIFA 14 Studio v{apiVersion}</p>
-                  <p className="text-[11px] text-[#555]">Editor para FIFA 14 (PC)</p>
+                  <p className="text-[11px] text-[#555]">{t('dialog.about.subtitle')}</p>
                 </div>
               </div>
-              <p className="text-[#495057]">
-                Editor desktop para FIFA 14 (PC) com projetos SQLite isolados, edição de jogadores,
-                ligas, clubes, uniformes, logos, validação de integridade, importação CSV e geração
-                procedural.
-              </p>
+              <p className="text-[#495057]">{t('dialog.about.desc')}</p>
               <div className="flex justify-end pt-3">
                 <button
                   type="button"
                   onClick={() => setShowAbout(false)}
                   className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] text-white hover:bg-[#0063b1]"
                 >
-                  OK
+                  {t('dialog.about.ok')}
                 </button>
               </div>
             </div>
@@ -1899,11 +2159,11 @@ export default function App() {
           className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Confirmar exclusão do projeto"
+          aria-label={t('dialog.delete.title')}
         >
           <div className="modal-panel-fade w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
-              <span>Excluir projeto</span>
+              <span>{t('dialog.delete.title')}</span>
               <button
                 type="button"
                 disabled={deletingProject}
@@ -1914,15 +2174,8 @@ export default function App() {
               </button>
             </div>
             <div className="space-y-2 p-4 text-[12px] leading-relaxed text-[#222]">
-              <p>
-                Tem certeza que deseja excluir o projeto{' '}
-                <strong>{deleteConfirmProject.nome}</strong>?
-              </p>
-              <p className="text-[#495057]">
-                Apenas a cópia isolada do projeto (banco SQLite, logos e kits extraídos) será
-                apagada. Os arquivos originais do seu FIFA 14 e seus backups de patch{' '}
-                <strong>não serão alterados</strong>.
-              </p>
+              <p>{t('dialog.delete.confirm', { name: deleteConfirmProject.nome })}</p>
+              <p className="text-[#495057]">{t('dialog.delete.safeNote')}</p>
               <div className="flex justify-end gap-2 pt-3">
                 <button
                   type="button"
@@ -1930,7 +2183,7 @@ export default function App() {
                   onClick={() => setDeleteConfirmProject(null)}
                   className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
                 >
-                  Cancelar
+                  {t('dialog.delete.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1938,7 +2191,79 @@ export default function App() {
                   onClick={handleConfirmDeleteProject}
                   className="border border-[#991b1b] bg-[#dc2626] px-4 py-1 font-medium text-white hover:bg-[#b91c1c] disabled:opacity-50"
                 >
-                  {deletingProject ? 'Excluindo...' : 'Excluir e recomeçar'}
+                  {deletingProject ? t('dialog.delete.deleting') : t('dialog.delete.confirmBtn')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal confirmar saída ao clicar no X ou Sair durante edição */}
+      {showExitConfirm && (
+        <div
+          className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('dialog.exit.title')}
+        >
+          <div className="modal-panel-fade w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 text-[#d97706]" />
+                {t('dialog.exit.title')}
+              </span>
+              <button
+                type="button"
+                disabled={exitingApp}
+                onClick={() => setShowExitConfirm(false)}
+                className="px-1.5 text-[#555] hover:bg-[#e81123] hover:text-white disabled:opacity-50"
+              >
+                ×
+              </button>
+            </div>
+            <div className="space-y-2 p-4 text-[12px] leading-relaxed text-[#222]">
+              <p className="font-medium text-[#111]">
+                {hasUnsavedChanges
+                  ? t('dialog.exit.unsavedMsg')
+                  : t('dialog.exit.editingMsg', {
+                      name: activeProject?.nome ?? 'FIFA 14',
+                    })}
+              </p>
+              <p className="text-[#495057]">
+                {hasUnsavedChanges ? t('dialog.exit.unsavedNote') : t('dialog.exit.editingNote')}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  disabled={exitingApp}
+                  onClick={() => setShowExitConfirm(false)}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-3.5 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
+                >
+                  {t('dialog.exit.cancel')}
+                </button>
+                {hasUnsavedChanges && (
+                  <button
+                    type="button"
+                    disabled={exitingApp}
+                    onClick={() => void handleSaveAndExit()}
+                    className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-3.5 py-1 font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {t('dialog.exit.saveAndExit')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={exitingApp}
+                  onClick={() => void performExitNow()}
+                  className="border border-[#991b1b] bg-[#dc2626] px-3.5 py-1 font-medium text-white hover:bg-[#b91c1c] disabled:opacity-50"
+                >
+                  {exitingApp
+                    ? t('dialog.exit.exiting')
+                    : hasUnsavedChanges
+                      ? t('dialog.exit.abandonBtn')
+                      : t('dialog.exit.confirmBtn')}
                 </button>
               </div>
             </div>

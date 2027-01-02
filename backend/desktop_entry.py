@@ -39,6 +39,7 @@ os.environ.setdefault("FIFA14_WORKER_DIR", str(_BASE_DIR / "scripts" / "t3db_wor
 # Imports no topo para o PyInstaller rastrear automaticamente todo o backend e o webview
 import uvicorn  # noqa: E402
 import webview  # noqa: E402
+from backend.app.api.system import get_close_guard_state, set_force_close  # noqa: E402
 from backend.app.main import app  # noqa: E402
 
 
@@ -77,6 +78,49 @@ def _show_error_dialog(message: str) -> None:
     print(f"[FIFA 14 Studio] {message}", file=sys.stderr)
 
 
+def _confirm_native_close(snap: dict[str, object]) -> bool:
+    """Fallback nativo do Windows caso a interface web ainda não responda."""
+    loc = str(snap.get("locale") or "pt-BR")
+    has_unsaved = bool(snap.get("has_unsaved"))
+    project_name = str(snap.get("project_name") or "").strip()
+
+    if loc == "en":
+        title = "Confirm exit — FIFA 14 Studio"
+        if has_unsaved:
+            msg = "You have unsaved changes. Are you sure you want to abandon them and exit?"
+        elif project_name:
+            msg = f'Project "{project_name}" is currently open for editing. Are you sure you want to close FIFA 14 Studio?'
+        else:
+            msg = "Are you sure you want to close FIFA 14 Studio?"
+    elif loc == "es":
+        title = "Confirmar salida — FIFA 14 Studio"
+        if has_unsaved:
+            msg = "Tienes cambios sin guardar. ¿Seguro que quieres abandonarlos y salir?"
+        elif project_name:
+            msg = f'El proyecto "{project_name}" está abierto en edición. ¿Seguro que quieres cerrar FIFA 14 Studio?'
+        else:
+            msg = "¿Seguro que quieres cerrar FIFA 14 Studio?"
+    else:
+        title = "Confirmar saída — FIFA 14 Studio"
+        if has_unsaved:
+            msg = "Você tem alterações não salvas. Tem certeza que deseja abandoná-las e sair?"
+        elif project_name:
+            msg = f'O projeto "{project_name}" está aberto em edição. Tem certeza que deseja fechar o FIFA 14 Studio?'
+        else:
+            msg = "Tem certeza que deseja fechar o FIFA 14 Studio?"
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            # MB_YESNO (0x04) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100) -> IDYES == 6
+            result = ctypes.windll.user32.MessageBoxW(0, msg, title, 0x04 | 0x30 | 0x100)
+            return result == 6
+        except Exception:
+            pass
+    return True
+
+
 def main() -> None:
     multiprocessing.freeze_support()
 
@@ -105,7 +149,7 @@ def main() -> None:
             server.should_exit = True
             return
 
-        webview.create_window(
+        win = webview.create_window(
             title="FIFA 14 Studio",
             url=url,
             width=1360,
@@ -113,6 +157,31 @@ def main() -> None:
             min_size=(960, 620),
             background_color="#f0f0f0",
         )
+
+        def _on_closing() -> bool:
+            snap = get_close_guard_state()
+            if snap.get("force_close") or not snap.get("should_confirm"):
+                return True
+
+            def _notify_ui_or_fallback() -> None:
+                time.sleep(0.02)
+                try:
+                    win.evaluate_js("window.dispatchEvent(new CustomEvent('fifa14:close-requested'));")
+                    return
+                except Exception:
+                    pass
+                if _confirm_native_close(snap):
+                    set_force_close(True)
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_notify_ui_or_fallback, daemon=True).start()
+            return False
+
+        win.events.closing += _on_closing
+
         import inspect
 
         _icon_path = _BASE_DIR / "assets" / "icon.ico"

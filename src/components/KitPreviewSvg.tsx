@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { KitPattern } from '../services/api';
 
 interface KitPreviewSvgProps {
@@ -8,6 +9,7 @@ interface KitPreviewSvgProps {
   pattern: KitPattern;
   collarType: number;
   logoUrl?: string | null;
+  onLogoError?: () => void;
   number?: string;
 }
 
@@ -19,8 +21,11 @@ export function KitPreviewSvg({
   pattern,
   collarType,
   logoUrl,
+  onLogoError,
   number = '10',
 }: KitPreviewSvgProps) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const effectiveLogoUrl = logoUrl && logoUrl !== failedUrl ? logoUrl : null;
   const clipId = `kit-torso-clip-${pattern}-${color1.replace('#', '')}-${color2.replace('#', '')}`;
 
   const sleeveFill = pattern === 'sleeves' ? color2 : color1;
@@ -131,14 +136,18 @@ export function KitPreviewSvg({
       )}
 
       {/* Escudo no peito (se houver logo) */}
-      {logoUrl && (
+      {effectiveLogoUrl && (
         <image
-          href={logoUrl}
+          href={effectiveLogoUrl}
           x="99"
           y="44"
           width="20"
           height="20"
           preserveAspectRatio="xMidYMid meet"
+          onError={() => {
+            setFailedUrl(effectiveLogoUrl);
+            onLogoError?.();
+          }}
         />
       )}
 

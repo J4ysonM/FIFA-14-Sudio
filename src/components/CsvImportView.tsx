@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import { Upload } from 'lucide-react';
 import { CSV_SCHEMA_FIELDS, formatPosition, guessCsvMapping } from '../lib/fifa';
+import { useI18n } from '../lib/i18n';
 import {
   api,
   ApiError,
@@ -15,6 +16,7 @@ interface CsvImportViewProps {
 }
 
 export function CsvImportView({ projectId, onNotify, onImported }: CsvImportViewProps) {
+  const { t } = useI18n();
   const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -53,7 +55,7 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
 
   const handlePreview = async () => {
     if (!file || Object.keys(activeMapping).length === 0) {
-      onNotify('error', 'Escolha um CSV e mapeie pelo menos uma coluna.');
+      onNotify('error', t('csv.msgNeedCol'));
       return;
     }
     setLoadingPreview(true);
@@ -62,7 +64,7 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
       const data = await api.previewCsv(projectId, file, activeMapping);
       setPreview(data);
     } catch (err) {
-      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao pré-visualizar CSV.');
+      onNotify('error', err instanceof ApiError ? err.message : t('csv.msgPreviewErr'));
     } finally {
       setLoadingPreview(false);
     }
@@ -74,14 +76,14 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
     try {
       const data = await api.importCsv(projectId, file, activeMapping);
       setResult(data);
-      onNotify('success', `${data.criados} jogador(es) importado(s) do CSV.`);
+      onNotify('success', t('csv.msgImportOk', { count: data.criados }));
       onImported();
     } catch (err) {
-      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao importar CSV.');
+      onNotify('error', err instanceof ApiError ? err.message : t('csv.msgImportErr'));
     } finally {
       setImporting(false);
     }
-  }, [file, activeMapping, projectId, onNotify, onImported]);
+  }, [file, activeMapping, projectId, onNotify, onImported, t]);
 
   useEffect(() => {
     const onGlobalSave = (e: Event) => {
@@ -97,19 +99,21 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
   return (
     <div className="mx-auto w-full max-w-5xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
       <div className="border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2 text-[13px] font-semibold text-[#1a1f26]">
-        Importador de Jogadores via CSV
+        {t('csv.title')}
       </div>
 
       <div className="space-y-4 bg-white p-4">
         <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
-          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">Arquivo CSV</legend>
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">{t('csv.fileLegend')}</legend>
           <label className="mt-1 flex cursor-pointer items-center justify-center gap-3 border border-dashed border-[#8a96a3] bg-[#f8f9fa] px-4 py-5 text-[12px] text-[#222] hover:border-[#0078d7] hover:bg-[#e5f1fb]">
             <Upload className="h-5 w-5 text-[#495057]" />
             <span>
               {file ? (
-                <strong>{file.name}</strong>
+                <>
+                  {t('csv.fileSelected')} <strong>{file.name}</strong>
+                </>
               ) : (
-                'Clique para selecionar um arquivo .csv (UTF-8 ou Latin-1)'
+                t('csv.dropPrompt')
               )}
             </span>
             <input type="file" accept=".csv,text/csv" onChange={handleFileChange} className="sr-only" />
@@ -119,12 +123,12 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
         {headers.length > 0 && (
           <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
             <legend className="px-1 text-[12px] font-semibold text-[#003c74]">
-              Mapeamento de Colunas
+              {t('csv.mappingLegend')}
             </legend>
             <div className="mt-1 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {headers.map((col) => (
                 <label key={col} className="block text-[11px] text-[#333]">
-                  Coluna: <span className="font-mono font-semibold">{col}</span>
+                  {t('csv.colPrefix')} <span className="font-mono font-semibold">{col}</span>
                   <select
                     value={mapping[col] || ''}
                     onChange={(e) => setMapping((prev) => ({ ...prev, [col]: e.target.value }))}
@@ -147,7 +151,7 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
                 disabled={loadingPreview}
                 className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[12px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb] disabled:opacity-50"
               >
-                {loadingPreview ? 'Analisando...' : 'Pré-visualizar (Dry-Run)'}
+                {loadingPreview ? t('csv.previewBusy') : t('csv.previewBtn')}
               </button>
               <button
                 type="button"
@@ -155,7 +159,7 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
                 disabled={importing}
                 className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
               >
-                {importing ? 'Importando...' : 'Confirmar importação'}
+                {importing ? t('csv.importBusy') : t('csv.importBtn')}
               </button>
             </div>
           </fieldset>
@@ -163,31 +167,35 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
 
         {result && (
           <div className="border border-[#16a34a] bg-[#f0fdf4] px-3 py-2 text-[12px] text-[#166534]">
-            <strong>Importação concluída:</strong> {result.criados} criado(s) · {result.ignorados}{' '}
-            ignorado(s) · {result.total_linhas} linha(s) lidas.
+            {t('csv.doneSummary', {
+              created: result.criados,
+              ignored: result.ignorados,
+              total: result.total_linhas,
+            })}
           </div>
         )}
 
         {preview && (
           <div className="space-y-3">
             <div className="border border-[#c5cbd3] bg-[#f5f6f7] px-3 py-2 text-[12px] text-[#222]">
-              Prévia: <strong>{preview.total_linhas}</strong> linha(s) · {preview.encoding} ·
-              delimitador{' '}
-              <span className="font-mono">
-                {preview.delimitador === '\t' ? 'TAB' : preview.delimitador}
-              </span>{' '}
-              · <strong>{preview.total_erros}</strong> erro(s)
+              {t('csv.previewSummary', {
+                total: preview.total_linhas,
+                encoding: preview.encoding,
+                delim: preview.delimitador === '\t' ? 'TAB' : preview.delimitador,
+                errors: preview.total_erros,
+              })}
             </div>
 
             {preview.erros.length > 0 && (
               <div className="border border-[#dc2626] bg-[#fef2f2] p-3 text-[12px] text-[#991b1b]">
                 <p className="mb-1.5 font-semibold">
-                  Erros encontrados (primeiros {preview.erros.length}):
+                  {t('csv.errorsHeader', { count: preview.erros.length })}
                 </p>
                 <ul className="space-y-1">
                   {preview.erros.map((err, i) => (
                     <li key={i}>
-                      Linha <span className="font-mono tabular-nums">{err.linha}</span> ·{' '}
+                      {t('csv.rowPrefix')}{' '}
+                      <span className="font-mono tabular-nums">{err.linha}</span> ·{' '}
                       <span className="font-mono">{err.campo}</span>: {err.mensagem}
                     </li>
                   ))}
@@ -200,12 +208,12 @@ export function CsvImportView({ projectId, onNotify, onImported }: CsvImportView
                 <table className="w-full border-collapse text-left text-[12px]">
                   <thead className="bg-[#eceff2] text-[11px] font-semibold text-[#222]">
                     <tr>
-                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
-                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">País</th>
-                      <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">Pos</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">{t('csv.colName')}</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">{t('csv.colCountry')}</th>
+                      <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">{t('csv.colPos')}</th>
                       <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">OVR</th>
                       <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">POT</th>
-                      <th className="border-b border-[#c8cdd3] px-2.5 py-1.5 text-right">Alt / Peso</th>
+                      <th className="border-b border-[#c8cdd3] px-2.5 py-1.5 text-right">{t('csv.colAltWeight')}</th>
                     </tr>
                   </thead>
                   <tbody>

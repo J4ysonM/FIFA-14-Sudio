@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { api, ApiError, type ValidationReport } from '../services/api';
 import { CrashLogAnalyzer } from './CrashLogAnalyzer';
 
@@ -10,6 +11,7 @@ interface ValidationViewProps {
 }
 
 export function ValidationView({ projectId, autoRunKey = 0, onNotify }: ValidationViewProps) {
+  const { t } = useI18n();
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [running, setRunning] = useState(false);
   const [scanKey, setScanKey] = useState(0);
@@ -23,15 +25,15 @@ export function ValidationView({ projectId, autoRunKey = 0, onNotify }: Validati
       onNotify(
         res.ok ? 'success' : 'error',
         res.ok
-          ? 'Validação concluída sem erros críticos.'
-          : `${res.erros.length} erro(s) encontrado(s).`,
+          ? t('validation.notifyOk')
+          : t('validation.notifyErr', { count: res.erros.length }),
       );
     } catch (err) {
-      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao validar projeto.');
+      onNotify('error', err instanceof ApiError ? err.message : t('validation.notifyFail'));
     } finally {
       setRunning(false);
     }
-  }, [projectId, onNotify]);
+  }, [projectId, onNotify, t]);
 
   useEffect(() => {
     if (autoRunKey > 0) {
@@ -43,22 +45,21 @@ export function ValidationView({ projectId, autoRunKey = 0, onNotify }: Validati
     <div className="mx-auto w-full max-w-4xl space-y-3">
       <div className="border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
         <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
-          <h2 className="text-[13px] font-semibold text-[#1a1f26]">Validação de Integridade</h2>
+          <h2 className="text-[13px] font-semibold text-[#1a1f26]">{t('validation.title')}</h2>
           <button
             type="button"
             onClick={runValidation}
             disabled={running}
             className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
           >
-            {running ? 'Verificando...' : 'Validar agora'}
+            {running ? t('validation.runningBtn') : t('validation.runBtn')}
           </button>
         </div>
 
         <div className="space-y-4 bg-white p-4">
           {!report ? (
             <div className="border border-[#d0d5db] bg-[#f8f9fa] px-4 py-8 text-center text-[12px] text-[#495057]">
-              Clique em <strong>Validar agora</strong> para checar IDs duplicados, limites de atributos,
-              referências de elenco e nomes órfãos.
+              {t('validation.emptyPrompt')}
             </div>
           ) : (
             <>
@@ -77,17 +78,17 @@ export function ValidationView({ projectId, autoRunKey = 0, onNotify }: Validati
                 <span>
                   <strong>
                     {report.ok
-                      ? 'Nenhum erro crítico encontrado.'
-                      : `${report.erros.length} erro(s) crítico(s) encontrado(s).`}
+                      ? t('validation.okMsg')
+                      : t('validation.errMsg', { count: report.erros.length })}
                   </strong>{' '}
-                  · {report.avisos.length} aviso(s)
+                  · {t('validation.warningsCount', { count: report.avisos.length })}
                 </span>
               </div>
 
               {report.erros.length > 0 && (
                 <fieldset className="border border-[#dc2626]/60 px-3.5 pb-3 pt-2">
                   <legend className="px-1 text-[12px] font-semibold text-[#991b1b]">
-                    Erros críticos
+                    {t('validation.criticalErrors')}
                   </legend>
                   <ul className="space-y-1.5 text-[12px] text-[#1a1a1a]">
                     {report.erros.map((e, i) => (
@@ -103,7 +104,7 @@ export function ValidationView({ projectId, autoRunKey = 0, onNotify }: Validati
                 <fieldset className="border border-[#d97706]/60 px-3.5 pb-3 pt-2">
                   <legend className="flex items-center gap-1 px-1 text-[12px] font-semibold text-[#92400e]">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    Avisos
+                    {t('validation.warnings')}
                   </legend>
                   <ul className="space-y-1.5 text-[12px] text-[#333]">
                     {report.avisos.map((a, i) => (

@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatPosition, OBJECTIVE_OPTIONS, TEAM_TRAIT_LABELS } from '../lib/fifa';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -197,6 +198,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     last_year_champion: false,
     traits: { ...DEFAULT_TRAITS },
   });
+  const [clubFormBaseline, setClubFormBaseline] = useState<string | null>(null);
   const [savingClub, setSavingClub] = useState(false);
 
   // Uniforme selecionado
@@ -396,7 +398,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
       try {
         const d = await api.getClub(projectId, teamid);
         setDetail(d);
-        setClubForm({
+        const nextForm = {
           teamname: d.teamname,
           display_name: d.display_name || d.teamname,
           short_name: d.short_name || d.teamname,
@@ -423,7 +425,9 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
           last_year_pos: String(d.last_year_pos ?? 1),
           last_year_champion: Boolean(d.last_year_champion),
           traits: { ...DEFAULT_TRAITS, ...(d.traits || {}) },
-        });
+        };
+        setClubForm(nextForm);
+        setClubFormBaseline(JSON.stringify(nextForm));
         const kit = d.kits.find((k) => k.kit_type === activeKitType) ?? d.kits[0] ?? null;
         setKitDraft(kit ? { ...kit } : null);
       } catch (err) {
@@ -441,6 +445,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
     } else {
       setDetail(null);
       setKitDraft(null);
+      setClubFormBaseline(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTeamId, projectId]);
@@ -504,6 +509,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
         traits: clubForm.traits,
       });
       setDetail(updated);
+      setClubFormBaseline(JSON.stringify(clubForm));
       setClubs((prev) =>
         prev.map((c) =>
           c.teamid === updated.teamid
@@ -531,6 +537,24 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
       setSavingClub(false);
     }
   }, [clubForm, detail, loadMeta, onNotify, projectId]);
+
+  const savedKit = detail && kitDraft
+    ? detail.kits.find((k) => k.kit_type === kitDraft.kit_type) ?? null
+    : null;
+  const isClubDirty = Boolean(detail && clubFormBaseline !== null && JSON.stringify(clubForm) !== clubFormBaseline);
+  const isKitDirty = Boolean(
+    detail &&
+      kitDraft &&
+      savedKit &&
+      (kitDraft.color1 !== savedKit.color1 ||
+        kitDraft.color2 !== savedKit.color2 ||
+        kitDraft.color3 !== savedKit.color3 ||
+        kitDraft.collar_type !== savedKit.collar_type ||
+        kitDraft.pattern !== savedKit.pattern ||
+        kitDraft.number_color !== savedKit.number_color ||
+        kitDraft.name_color !== savedKit.name_color),
+  );
+  useReportUnsaved('clubs', isClubDirty || isKitDirty);
 
   const handleSaveKit = useCallback(async () => {
     if (!detail || !kitDraft) return;
@@ -1761,7 +1785,14 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                           numberColor={kitDraft.number_color}
                           pattern={kitDraft.pattern}
                           collarType={kitDraft.collar_type}
-                          logoUrl={detail.logo_url}
+                          logoUrl={
+                            detail.logo_url && !failedImgUrls[detail.logo_url]
+                              ? detail.logo_url
+                              : null
+                          }
+                          onLogoError={() => {
+                            if (detail.logo_url) markImgFailed(detail.logo_url);
+                          }}
                         />
                         {kitDraft.image_url && !failedImgUrls[kitDraft.image_url] && (
                           <div className="w-full border border-[#c5cbd3] bg-white p-2 text-center">

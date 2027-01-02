@@ -13,6 +13,7 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -134,6 +135,26 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
     () => leagues.find((l) => l.leagueid === selectedLeagueId) ?? null,
     [leagues, selectedLeagueId],
   );
+
+  const isDirty = useMemo(() => {
+    if (!selectedLeague || !draft) return false;
+    return (
+      draft.leaguename !== selectedLeague.leaguename ||
+      draft.display_name !== (selectedLeague.display_name || selectedLeague.leaguename) ||
+      draft.long_name !== (selectedLeague.long_name || selectedLeague.leaguename) ||
+      draft.leagueabbr !== (selectedLeague.leagueabbr || '') ||
+      draft.level !== String(selectedLeague.level || 1) ||
+      draft.nationid !== (selectedLeague.nationid ? String(selectedLeague.nationid) : '') ||
+      draft.use_default_3d_logo !== Boolean(selectedLeague.use_default_3d_logo) ||
+      draft.obj_win_promo !== String(selectedLeague.obj_win_promo ?? 2) ||
+      draft.obj_champions !== String(selectedLeague.obj_champions ?? 5) ||
+      draft.obj_europa !== String(selectedLeague.obj_europa ?? 9) ||
+      draft.obj_medium !== String(selectedLeague.obj_medium ?? 13) ||
+      draft.obj_relegation !== String(selectedLeague.obj_relegation ?? 15)
+    );
+  }, [selectedLeague, draft]);
+
+  useReportUnsaved('leagues', isDirty);
 
   useEffect(() => {
     if (!selectedLeague) {

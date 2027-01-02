@@ -368,6 +368,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  setCloseGuard: (payload: {
+    should_confirm: boolean;
+    has_unsaved: boolean;
+    project_name: string;
+    locale: string;
+  }) =>
+    request<{ ok: boolean }>('/api/system/close-guard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
   exitApp: () =>
     request<SystemExitResult>('/api/system/exit', {
       method: 'POST',

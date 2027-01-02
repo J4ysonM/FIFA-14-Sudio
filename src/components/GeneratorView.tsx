@@ -5,6 +5,8 @@ import {
   NATION_OPTIONS,
   POSITION_FULL_OPTIONS,
 } from '../lib/fifa';
+import { useI18n } from '../lib/i18n';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import { api, ApiError, type GeneratedPlayer } from '../services/api';
 
 interface GeneratorViewProps {
@@ -14,6 +16,7 @@ interface GeneratorViewProps {
 }
 
 export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorViewProps) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<'single' | 'batch'>('single');
   const [nation, setNation] = useState('Brasil');
   const [position, setPosition] = useState(25);
@@ -29,6 +32,8 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
   const [previewList, setPreviewList] = useState<GeneratedPlayer[]>([]);
   const [generating, setGenerating] = useState(false);
   const [committing, setCommitting] = useState(false);
+
+  useReportUnsaved('generator', previewList.length > 0);
 
   const handleGenerate = async () => {
     setGenerating(true);
@@ -50,7 +55,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
         setPreviewList(res.jogadores);
       }
     } catch (err) {
-      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao gerar jogador.');
+      onNotify('error', err instanceof ApiError ? err.message : t('gen.msgGenErr'));
     } finally {
       setGenerating(false);
     }
@@ -61,15 +66,15 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
     setCommitting(true);
     try {
       const res = await api.commitGeneratedBatch(projectId, previewList);
-      onNotify('success', `${res.criados} jogador(es) adicionado(s) ao projeto.`);
+      onNotify('success', t('gen.msgCommitOk', { count: res.criados }));
       setPreviewList([]);
       onCommitted();
     } catch (err) {
-      onNotify('error', err instanceof ApiError ? err.message : 'Erro ao gravar jogadores.');
+      onNotify('error', err instanceof ApiError ? err.message : t('gen.msgCommitErr'));
     } finally {
       setCommitting(false);
     }
-  }, [previewList, projectId, onNotify, onCommitted]);
+  }, [previewList, projectId, onNotify, onCommitted, t]);
 
   useEffect(() => {
     const onGlobalSave = (e: Event) => {
@@ -85,7 +90,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
   return (
     <div className="mx-auto w-full max-w-5xl border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
-        <h2 className="text-[13px] font-semibold text-[#1a1f26]">Gerador Procedural de Jogadores</h2>
+        <h2 className="text-[13px] font-semibold text-[#1a1f26]">{t('gen.title')}</h2>
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -99,7 +104,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
             }`}
           >
-            Um jogador
+            {t('gen.modeSingle')}
           </button>
           <button
             type="button"
@@ -113,19 +118,19 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
             }`}
           >
-            Vários em lote
+            {t('gen.modeBatch')}
           </button>
         </div>
       </div>
 
       <div className="space-y-4 bg-white p-4">
         <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
-          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">Parâmetros</legend>
+          <legend className="px-1 text-[12px] font-semibold text-[#003c74]">{t('gen.paramsLegend')}</legend>
           <div key={mode} className="subtab-fade">
           {mode === 'single' ? (
             <div className="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <label className="block text-[11px] text-[#333]">
-                Nacionalidade
+                {t('gen.nation')}
                 <select
                   value={nation}
                   onChange={(e) => setNation(e.target.value)}
@@ -139,7 +144,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 </select>
               </label>
               <label className="block text-[11px] text-[#333]">
-                Posição
+                {t('gen.position')}
                 <select
                   value={position}
                   onChange={(e) => setPosition(Number(e.target.value))}
@@ -153,7 +158,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 </select>
               </label>
               <label className="block text-[11px] text-[#333]">
-                Idade
+                {t('gen.age')}
                 <input
                   type="number"
                   min={15}
@@ -164,24 +169,24 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 />
               </label>
               <label className="block text-[11px] text-[#333]">
-                Nível
+                {t('gen.level')}
                 <select
                   value={nivel}
                   onChange={(e) => setNivel(e.target.value as 'promessa' | 'rotacao' | 'estrela')}
                   className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
                 >
-                  <option value="promessa">Promessa (60–72 / pot 78–90)</option>
-                  <option value="rotacao">Rotação (68–78 / pot 74–82)</option>
-                  <option value="estrela">Estrela (82–93 / pot 84–95)</option>
+                  <option value="promessa">{t('gen.levelProspectDesc')}</option>
+                  <option value="rotacao">{t('gen.levelRotationDesc')}</option>
+                  <option value="estrela">{t('gen.levelStarDesc')}</option>
                 </select>
               </label>
               <label className="block text-[11px] text-[#333]">
-                Estilo opcional
+                {t('gen.styleOpt')}
                 <input
                   type="text"
                   value={estilo}
                   onChange={(e) => setEstilo(e.target.value)}
-                  placeholder="ex: velocista"
+                  placeholder={t('gen.stylePlaceholder')}
                   className="mt-1 h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
                 />
               </label>
@@ -189,7 +194,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
           ) : (
             <div className="mt-1 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <label className="block text-[11px] text-[#333]">
-                Quantidade
+                {t('gen.quantity')}
                 <input
                   type="number"
                   min={1}
@@ -200,7 +205,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 />
               </label>
               <label className="block text-[11px] text-[#333]">
-                Promessa (%)
+                {t('gen.pctProspect')}
                 <input
                   type="number"
                   min={0}
@@ -211,7 +216,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 />
               </label>
               <label className="block text-[11px] text-[#333]">
-                Rotação (%)
+                {t('gen.pctRotation')}
                 <input
                   type="number"
                   min={0}
@@ -222,7 +227,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 />
               </label>
               <label className="block text-[11px] text-[#333]">
-                Estrela (%)
+                {t('gen.pctStar')}
                 <input
                   type="number"
                   min={0}
@@ -243,7 +248,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
               disabled={generating}
               className="border border-[#005a9e] bg-[#0078d7] px-4 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
             >
-              {generating ? 'Gerando...' : 'Gerar prévia'}
+              {generating ? t('gen.generatingBtn') : t('gen.generateBtn')}
             </button>
           </div>
         </fieldset>
@@ -252,7 +257,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
           <div className="border border-[#adb5bd]">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-[#f5f6f7] px-3 py-2">
               <span className="text-[12px] font-semibold text-[#1a1a1a]">
-                Prévia ({previewList.length} jogador(es)) — ainda não salvo
+                {t('gen.previewHeader', { count: previewList.length })}
               </span>
               <button
                 type="button"
@@ -260,22 +265,22 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
                 disabled={committing}
                 className="border border-[#005a9e] bg-[#0078d7] px-3.5 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
               >
-                {committing ? 'Salvando...' : 'Adicionar ao projeto'}
+                {committing ? t('gen.committingBtn') : t('gen.commitBtn')}
               </button>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-[12px]">
                 <thead className="bg-[#eceff2] text-[11px] font-semibold text-[#222]">
                   <tr>
-                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nome</th>
-                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">País</th>
-                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">Pos</th>
-                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">Nível</th>
-                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">Idade</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">{t('gen.colName')}</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">{t('gen.colCountry')}</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-center">{t('gen.colPos')}</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5">{t('gen.colLevel')}</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">{t('gen.colAge')}</th>
                     <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">OVR</th>
                     <th className="border-b border-r border-[#c8cdd3] px-2 py-1.5 text-right">POT</th>
-                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5 text-right">Alt / Peso</th>
-                    <th className="border-b border-[#c8cdd3] px-2 py-1.5 text-center">Pé</th>
+                    <th className="border-b border-r border-[#c8cdd3] px-2.5 py-1.5 text-right">{t('gen.colAltWeight')}</th>
+                    <th className="border-b border-[#c8cdd3] px-2 py-1.5 text-center">{t('gen.colFoot')}</th>
                   </tr>
                 </thead>
                 <tbody>

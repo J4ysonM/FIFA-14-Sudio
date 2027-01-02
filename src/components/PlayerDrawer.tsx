@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { ATTRIBUTE_GROUPS, POSITION_FULL_OPTIONS } from '../lib/fifa';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import { api, ApiError } from '../services/api';
 
 interface PlayerDrawerProps {
@@ -95,6 +96,8 @@ export function PlayerDrawer({
   const changedCount = Object.entries(draft).filter(
     ([k, v]) => k !== 'playerid' && k !== 'is_custom' && k !== 'is_modified' && original[k] !== v,
   ).length;
+
+  useReportUnsaved('player-drawer', !loading && changedCount > 0);
 
   return (
     <div

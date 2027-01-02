@@ -8,6 +8,7 @@ import {
   Save,
   Search,
 } from 'lucide-react';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -58,6 +59,11 @@ export function LanguageView({ projectId, onNotify, onChanged }: LanguageViewPro
   const [page, setPage] = useState(1);
   const [data, setData] = useState<LangStringsPage | null>(null);
   const [drafts, setDrafts] = useState<Record<number, string>>({});
+
+  const hasDirtyLangRows = (data?.itens ?? []).some(
+    (item) => (drafts[item.hashid] ?? item.current_text).trim() !== item.current_text,
+  );
+  useReportUnsaved('lang', hasDirtyLangRows);
 
   const loadFiles = useCallback(async () => {
     setLoadingFiles(true);

@@ -13,6 +13,7 @@ import {
   Table2,
   Upload,
 } from 'lucide-react';
+import { useReportUnsaved } from '../lib/unsavedChanges';
 import {
   api,
   ApiError,
@@ -237,6 +238,21 @@ export function CompdataView({ projectId, onNotify, onChanged }: CompdataViewPro
 
   const modifiedCount = files.filter((f) => f.is_modified).length;
   const isDirty = detail !== null && draft !== detail.content;
+  useReportUnsaved('compdata', isDirty);
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+
+  useEffect(() => {
+    const onGlobalSave = (e: Event) => {
+      if (isDirty && !saving) {
+        e.preventDefault();
+        void handleSaveRef.current();
+      }
+    };
+    window.addEventListener('fifa14:save', onGlobalSave);
+    return () => window.removeEventListener('fifa14:save', onGlobalSave);
+  }, [isDirty, saving]);
 
   const term = search.trim().toLowerCase();
   const parsedItems = (detail?.parsed.itens ?? []).filter((item) => {

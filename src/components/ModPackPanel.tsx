@@ -6,6 +6,7 @@ import {
   Package,
   Upload,
 } from 'lucide-react';
+import { useI18n, type TranslationKey } from '../lib/i18n';
 import { api, ApiError, type ModpackResult } from '../services/api';
 
 interface ModPackPanelProps {
@@ -22,37 +23,38 @@ const SECTION_LABELS: Array<{
     | 'incluir_idioma'
     | 'incluir_compdata'
     | 'incluir_graficos';
-  label: string;
+  labelKey: TranslationKey;
 }> = [
-  { key: 'incluir_jogadores', label: 'Jogadores & elencos' },
-  { key: 'incluir_clubes_ligas', label: 'Clubes, ligas & kits' },
-  { key: 'incluir_taticas', label: 'Formações, estádios & treinadores' },
-  { key: 'incluir_idioma', label: 'Textos de idioma' },
-  { key: 'incluir_compdata', label: 'Arquivos compdata' },
-  { key: 'incluir_graficos', label: 'Imagens (minifaces, escudos, kits)' },
+  { key: 'incluir_jogadores', labelKey: 'modpack.secPlayers' },
+  { key: 'incluir_clubes_ligas', labelKey: 'modpack.secClubsLeagues' },
+  { key: 'incluir_taticas', labelKey: 'modpack.secTactics' },
+  { key: 'incluir_idioma', labelKey: 'modpack.secLanguage' },
+  { key: 'incluir_compdata', labelKey: 'modpack.secCompdata' },
+  { key: 'incluir_graficos', labelKey: 'modpack.secGraphics' },
 ];
 
-const COUNT_LABELS: Array<[keyof ModpackResult['resumo'], string]> = [
-  ['jogadores', 'Jogadores'],
-  ['nomes', 'Nomes'],
-  ['vinculos', 'Vínculos'],
-  ['ligas', 'Ligas'],
-  ['clubes', 'Clubes'],
-  ['kits', 'Kits'],
-  ['escudos', 'Escudos'],
-  ['estadios', 'Estádios'],
-  ['treinadores', 'Treinadores'],
-  ['formacoes', 'Formações'],
-  ['textos_idioma', 'Idioma'],
-  ['compdata', 'Compdata'],
-  ['imagens', 'Imagens'],
+const COUNT_LABELS: Array<[keyof ModpackResult['resumo'], TranslationKey]> = [
+  ['jogadores', 'modpack.cnt.jogadores'],
+  ['nomes', 'modpack.cnt.nomes'],
+  ['vinculos', 'modpack.cnt.vinculos'],
+  ['ligas', 'modpack.cnt.ligas'],
+  ['clubes', 'modpack.cnt.clubes'],
+  ['kits', 'modpack.cnt.kits'],
+  ['escudos', 'modpack.cnt.escudos'],
+  ['estadios', 'modpack.cnt.estadios'],
+  ['treinadores', 'modpack.cnt.treinadores'],
+  ['formacoes', 'modpack.cnt.formacoes'],
+  ['textos_idioma', 'modpack.cnt.textos_idioma'],
+  ['compdata', 'modpack.cnt.compdata'],
+  ['imagens', 'modpack.cnt.imagens'],
 ];
 
 export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelProps) {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'export' | 'import'>('export');
 
   // Export state
-  const [packName, setPackName] = useState('Meu Mod FIFA 14');
+  const [packName, setPackName] = useState(() => t('modpack.defaultName'));
   const [author, setAuthor] = useState('');
   const [description, setDescription] = useState('');
   const [exportOpts, setExportOpts] = useState({
@@ -87,7 +89,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
     setError(null);
     try {
       const { filename, blob } = await api.exportModpack(projectId, {
-        nome: packName.trim() || 'Meu Mod FIFA 14',
+        nome: packName.trim() || t('modpack.defaultName'),
         autor: author.trim(),
         descricao: description.trim(),
         ...exportOpts,
@@ -100,9 +102,9 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      onNotify('success', `Pacote '${filename}' exportado com sucesso.`);
+      onNotify('success', t('modpack.exportSuccess', { filename }));
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Erro ao exportar pacote do mod.';
+      const msg = err instanceof ApiError ? err.message : t('modpack.exportError');
       setError(msg);
       onNotify('error', msg);
     } finally {
@@ -126,7 +128,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
         onImported?.();
       }
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'Erro ao importar pacote do mod.';
+      const msg = err instanceof ApiError ? err.message : t('modpack.importError');
       setError(msg);
       if (!dryRun) onNotify('error', msg);
     } finally {
@@ -139,7 +141,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c5cbd3] bg-[#e9edf2] px-4 py-2">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-[#1a1f26]">
           <Package className="h-4 w-4 text-[#005a9e]" />
-          Pacote do Mod (.fifa14mod.zip) — Exportar &amp; Importar
+          {t('modpack.title')}
         </div>
         <div className="inline-flex border border-[#adadad] bg-white text-[11px]">
           <button
@@ -155,7 +157,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
             }`}
           >
             <Download className="h-3.5 w-3.5" />
-            Exportar mod
+            {t('modpack.exportTab')}
           </button>
           <button
             type="button"
@@ -170,7 +172,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
             }`}
           >
             <Upload className="h-3.5 w-3.5" />
-            Importar mod
+            {t('modpack.importTab')}
           </button>
         </div>
       </div>
@@ -187,13 +189,11 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
         {subTab === 'export' ? (
           <div className="space-y-3">
             <p className="text-[11px] text-[#4b5563]">
-              Empacota apenas as alterações e criações deste projeto (dados + imagens) em um único
-              arquivo <strong>.fifa14mod.zip</strong> verificado por SHA-256 para compartilhar ou
-              levar para outro computador.
+              {t('modpack.exportDesc')}
             </p>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-[#222]">Nome do pacote</span>
+                <span className="text-[11px] font-medium text-[#222]">{t('modpack.packName')}</span>
                 <input
                   type="text"
                   maxLength={100}
@@ -203,31 +203,31 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-[11px] font-medium text-[#222]">Autor (opcional)</span>
+                <span className="text-[11px] font-medium text-[#222]">{t('modpack.authorOpt')}</span>
                 <input
                   type="text"
                   maxLength={80}
                   value={author}
                   onChange={(e) => setAuthor(e.target.value)}
-                  placeholder="Seu nome ou equipe"
+                  placeholder={t('modpack.authorPlaceholder')}
                   className="h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
                 />
               </label>
               <label className="space-y-1 sm:col-span-2">
-                <span className="text-[11px] font-medium text-[#222]">Descrição (opcional)</span>
+                <span className="text-[11px] font-medium text-[#222]">{t('modpack.descOpt')}</span>
                 <input
                   type="text"
                   maxLength={500}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Resumo do que o mod altera (ex.: elencos atualizados, kits e minifaces)"
+                  placeholder={t('modpack.descPlaceholder')}
                   className="h-7 w-full border border-[#adadad] bg-white px-2 text-[12px] outline-none focus:border-[#0078d7]"
                 />
               </label>
             </div>
 
             <div className="grid grid-cols-1 gap-2 border border-[#d0d5db] bg-[#f5f6f7] p-2.5 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
-              {SECTION_LABELS.map(({ key, label }) => (
+              {SECTION_LABELS.map(({ key, labelKey }) => (
                 <label key={key} className="inline-flex cursor-pointer items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -236,7 +236,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                       setExportOpts((prev) => ({ ...prev, [key]: e.target.checked }))
                     }
                   />
-                  {label}
+                  {t(labelKey)}
                 </label>
               ))}
             </div>
@@ -249,7 +249,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                 className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" />
-                {exporting ? 'Empacotando...' : 'Exportar pacote (.zip)'}
+                {exporting ? t('modpack.exportBusy') : t('modpack.exportBtn')}
               </button>
             </div>
           </div>
@@ -259,13 +259,13 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
               <div className="text-[12px] text-[#222]">
                 {importFile ? (
                   <>
-                    Selecionado: <strong>{importFile.name}</strong>{' '}
+                    {t('modpack.selectedLabel')} <strong>{importFile.name}</strong>{' '}
                     <span className="text-[#555]">
                       ({(importFile.size / (1024 * 1024)).toFixed(2)} MB)
                     </span>
                   </>
                 ) : (
-                  'Selecione um pacote .fifa14mod.zip (até 150 MB) para validar e mesclar neste projeto.'
+                  t('modpack.importDropPrompt')
                 )}
               </div>
               <input
@@ -286,12 +286,12 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                 onClick={() => fileRef.current?.click()}
                 className="border border-[#adadad] bg-[#e1e1e1] px-3 py-1 text-[11px] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
               >
-                Escolher pacote .zip
+                {t('modpack.chooseFileBtn')}
               </button>
             </div>
 
             <div className="grid grid-cols-1 gap-2 border border-[#d0d5db] bg-[#f5f6f7] p-2.5 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
-              {SECTION_LABELS.map(({ key, label }) => (
+              {SECTION_LABELS.map(({ key, labelKey }) => (
                 <label key={key} className="inline-flex cursor-pointer items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -301,7 +301,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                       setImportResult(null);
                     }}
                   />
-                  {label}
+                  {t(labelKey)}
                 </label>
               ))}
               <label className="inline-flex cursor-pointer items-center gap-1.5 sm:col-span-2 lg:col-span-3">
@@ -313,7 +313,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                     setImportResult(null);
                   }}
                 />
-                Substituir registros e imagens já existentes com o mesmo ID
+                {t('modpack.overwriteOpt')}
               </label>
             </div>
 
@@ -335,12 +335,12 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {COUNT_LABELS.filter(([k]) => importResult.resumo[k] > 0).map(([k, lbl]) => (
+                  {COUNT_LABELS.filter(([k]) => importResult.resumo[k] > 0).map(([k, lblKey]) => (
                     <span
                       key={k}
                       className="border border-[#86efac] bg-white px-2 py-0.5 font-mono text-[10px] text-[#166534]"
                     >
-                      {lbl}: {importResult.resumo[k]}
+                      {t(lblKey)}: {importResult.resumo[k]}
                     </span>
                   ))}
                 </div>
@@ -354,7 +354,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                 onClick={() => void handleImport(true)}
                 className="border border-[#005a9e] bg-[#e5f1fb] px-3 py-1 text-[12px] font-medium text-[#004578] hover:bg-[#cce4f7] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {importBusy === 'preview' ? 'Verificando...' : 'Pré-visualizar'}
+                {importBusy === 'preview' ? t('modpack.previewBusy') : t('modpack.previewBtn')}
               </button>
               <button
                 type="button"
@@ -362,7 +362,7 @@ export function ModPackPanel({ projectId, onNotify, onImported }: ModPackPanelPr
                 onClick={() => void handleImport(false)}
                 className="border border-[#15803d] bg-[#16a34a] px-3.5 py-1 text-[12px] font-medium text-white hover:bg-[#15803d] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {importBusy === 'apply' ? 'Importando...' : 'Importar no projeto'}
+                {importBusy === 'apply' ? t('modpack.importBusy') : t('modpack.importBtn')}
               </button>
             </div>
           </div>
