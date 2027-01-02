@@ -33,6 +33,10 @@ const OP_LABELS: Record<string, string> = {
   clube_criado: 'Novo clube',
   clube_editado: 'Clube editado',
   clube_excluido: 'Clube excluído',
+  liga_criada: 'Nova liga',
+  liga_editada: 'Liga editada',
+  liga_excluida: 'Liga excluída',
+  vinculo_liga: 'Vínculo liga–clube',
   vinculo_criado: 'Transferência / entrada',
   vinculo_editado: 'Camisa / capitão',
   vinculo_excluido: 'Jogador liberado',
@@ -312,7 +316,7 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
               )}
 
               {/* Resumo numérico */}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
                   <div className="text-[11px] text-[#555]">Jogadores alterados</div>
                   <div className="font-mono text-[16px] font-semibold text-[#111]">
@@ -323,6 +327,17 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                   <div className="text-[10px] text-[#666]">
                     {preview.resumo.jogadores_editados} edit. · {preview.resumo.jogadores_criados}{' '}
                     novos · {preview.resumo.jogadores_excluidos} excl.
+                  </div>
+                </div>
+                <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
+                  <div className="text-[11px] text-[#555]">Ligas alteradas</div>
+                  <div className="font-mono text-[16px] font-semibold text-[#111]">
+                    {preview.resumo.ligas_modificadas}
+                  </div>
+                  <div className="text-[10px] text-[#666]">
+                    {preview.resumo.ligas_editadas ?? preview.resumo.ligas_modificadas} edit. ·{' '}
+                    {preview.resumo.ligas_criadas ?? 0} novas ·{' '}
+                    {preview.resumo.ligas_excluidas ?? 0} excl.
                   </div>
                 </div>
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
@@ -338,12 +353,14 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                   </div>
                 </div>
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
-                  <div className="text-[11px] text-[#555]">Transferências / nomes</div>
+                  <div className="text-[11px] text-[#555]">Vínculos / nomes</div>
                   <div className="font-mono text-[16px] font-semibold text-[#111]">
-                    {preview.resumo.vinculos_alterados ?? 0}
+                    {(preview.resumo.vinculos_alterados ?? 0) +
+                      (preview.resumo.vinculos_liga_alterados ?? 0)}
                   </div>
                   <div className="text-[10px] text-[#666]">
-                    {preview.resumo.nomes_novos} nome(s) novo(s)
+                    {preview.resumo.vinculos_liga_alterados ?? 0} liga · {preview.resumo.nomes_novos}{' '}
+                    nome(s)
                   </div>
                 </div>
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
@@ -357,16 +374,13 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                 </div>
               </div>
 
-              {(preview.resumo.ligas_modificadas > 0 ||
-                preview.resumo.logos_pendentes > 0 ||
-                preview.resumo.kits_pendentes > 0) && (
+              {(preview.resumo.logos_pendentes > 0 || preview.resumo.kits_pendentes > 0) && (
                 <div className="border border-[#0078d7]/40 bg-[#f0f7fe] px-3 py-2 text-[11px] text-[#003c74]">
-                  <strong>Observação:</strong> alterações de jogadores e clubes serão gravadas
-                  direto no <code>fifa_ng_db.db</code>. Itens fora do banco principal permanecem
-                  salvos no projeto isolado:{' '}
-                  {preview.resumo.ligas_modificadas} liga(s), {preview.resumo.logos_pendentes}{' '}
-                  logo(s) e {preview.resumo.kits_pendentes} textura(s) de uniforme (exportação
-                  gráfica <code>.rx3</code> será adicionada em uma etapa futura).
+                  <strong>Observação:</strong> alterações de jogadores, ligas, clubes e
+                  transferências são gravadas direto no <code>fifa_ng_db.db</code>. Apenas imagens
+                  personalizadas fora do banco ({preview.resumo.logos_pendentes} logo(s) e{' '}
+                  {preview.resumo.kits_pendentes} textura(s) de uniforme em PNG) permanecem salvas
+                  no projeto isolado até a exportação gráfica <code>.rx3</code>.
                 </div>
               )}
 
@@ -377,8 +391,8 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                 </legend>
                 {preview.itens.length === 0 ? (
                   <p className="py-4 text-center text-[#555]">
-                    Nenhuma alteração pendente desde o último patch. Edite jogadores ou clubes para
-                    preparar um novo patch.
+                    Nenhuma alteração pendente desde o último patch. Edite jogadores, ligas ou
+                    clubes para preparar um novo patch.
                   </p>
                 ) : (
                   <div className="max-h-56 overflow-auto border border-[#d0d5db]">

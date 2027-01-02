@@ -774,13 +774,52 @@ def swap_league_ids(conn: sqlite3.Connection, league_id_a: int, league_id_b: int
     while conn.execute("SELECT 1 FROM leagues WHERE leagueid = ?", (temp_id,)).fetchone():
         temp_id -= 1
 
+    # Preserva se cada ID já existia no fifa_ng_db.db (is_custom / patched_to_db)
+    raw_a = _parse_json_obj(row_a["raw_json"])
+    raw_b = _parse_json_obj(row_b["raw_json"])
+    slot_a_custom = int(row_a["is_custom"])
+    slot_b_custom = int(row_b["is_custom"])
+    slot_a_patched = bool(raw_a.get("patched_to_db"))
+    slot_b_patched = bool(raw_b.get("patched_to_db"))
+
+    # Atualiza `is_custom` e flag `patched_to_db` de acordo com o ID de destino de cada linha
+    new_raw_for_b_slot = dict(raw_a)
+    if slot_b_patched:
+        new_raw_for_b_slot["patched_to_db"] = True
+    else:
+        new_raw_for_b_slot.pop("patched_to_db", None)
+
+    new_raw_for_a_slot = dict(raw_b)
+    if slot_a_patched:
+        new_raw_for_a_slot["patched_to_db"] = True
+    else:
+        new_raw_for_a_slot.pop("patched_to_db", None)
+
+    swapped_teams = conn.execute(
+        "SELECT teamid, raw_json FROM teams WHERE leagueid IN (?, ?)",
+        (league_id_a, league_id_b),
+    ).fetchall()
+    for tr in swapped_teams:
+        traw = _parse_json_obj(tr["raw_json"])
+        traw["is_modified"] = True
+        conn.execute(
+            "UPDATE teams SET raw_json = ? WHERE teamid = ?",
+            (json.dumps(traw, ensure_ascii=False), int(tr["teamid"])),
+        )
+
     conn.execute("UPDATE teams SET leagueid = ? WHERE leagueid = ?", (temp_id, league_id_a))
     conn.execute("UPDATE teams SET leagueid = ? WHERE leagueid = ?", (league_id_a, league_id_b))
     conn.execute("UPDATE teams SET leagueid = ? WHERE leagueid = ?", (league_id_b, temp_id))
 
     conn.execute("UPDATE leagues SET leagueid = ?, is_modified = 1 WHERE leagueid = ?", (temp_id, league_id_a))
-    conn.execute("UPDATE leagues SET leagueid = ?, is_modified = 1 WHERE leagueid = ?", (league_id_a, league_id_b))
-    conn.execute("UPDATE leagues SET leagueid = ?, is_modified = 1 WHERE leagueid = ?", (league_id_b, temp_id))
+    conn.execute(
+        "UPDATE leagues SET leagueid = ?, is_custom = ?, is_modified = 1, raw_json = ? WHERE leagueid = ?",
+        (league_id_a, slot_a_custom, json.dumps(new_raw_for_a_slot, ensure_ascii=False), league_id_b),
+    )
+    conn.execute(
+        "UPDATE leagues SET leagueid = ?, is_custom = ?, is_modified = 1, raw_json = ? WHERE leagueid = ?",
+        (league_id_b, slot_b_custom, json.dumps(new_raw_for_b_slot, ensure_ascii=False), temp_id),
+    )
 
     _audit(
         conn,
@@ -851,7 +890,7 @@ def set_league_logo(
     raw_obj[key] = filename
     raw_obj["logo_updated_at"] = stamp
     conn.execute(
-        "UPDATE leagues SET raw_json = ?, is_modified = 1 WHERE leagueid = ?",
+        "UPDATE leagues SET raw_json = ? WHERE leagueid = ?",
         (json.dumps(raw_obj, ensure_ascii=False), leagueid),
     )
     _audit(conn, "upload_logo_liga", "league", leagueid, f"Logo ({slot}) da liga {leagueid} atualizado.", {"arquivo": filename})
@@ -872,7 +911,7 @@ def clear_league_logo(conn: sqlite3.Connection, leagueid: int, slot: str) -> str
     key = "logo_256_file" if slot == "main" else "logo_banner_file"
     old = raw_obj.pop(key, None)
     conn.execute(
-        "UPDATE leagues SET raw_json = ?, is_modified = 1 WHERE leagueid = ?",
+        "UPDATE leagues SET raw_json = ? WHERE leagueid = ?",
         (json.dumps(raw_obj, ensure_ascii=False), leagueid),
     )
     _audit(conn, "remocao_logo_liga", "league", leagueid, f"Logo ({slot}) da liga {leagueid} removido.")
@@ -887,11 +926,17 @@ def delete_league(conn: sqlite3.Connection, leagueid: int) -> dict[str, Any]:
         raise ClubServiceError("leagueid", f"Liga {leagueid} não encontrada.", 404)
 
     club_rows = conn.execute(
-        "SELECT teamid FROM teams WHERE leagueid = ?", (leagueid,)
+        "SELECT teamid, raw_json FROM teams WHERE leagueid = ?", (leagueid,)
     ).fetchall()
     club_ids = [int(r["teamid"]) for r in club_rows]
     detached = len(club_ids)
-    conn.execute("UPDATE teams SET leagueid = NULL WHERE leagueid = ?", (leagueid,))
+    for cr in club_rows:
+        traw = _parse_json_obj(cr["raw_json"])
+        traw["is_modified"] = True
+        conn.execute(
+            "UPDATE teams SET leagueid = NULL, raw_json = ? WHERE teamid = ?",
+            (json.dumps(traw, ensure_ascii=False), int(cr["teamid"])),
+        )
     conn.execute("DELETE FROM leagues WHERE leagueid = ?", (leagueid,))
     record_undo(
         conn,

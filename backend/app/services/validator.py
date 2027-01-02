@@ -227,6 +227,48 @@ def validate_project(conn: sqlite3.Connection) -> dict[str, Any]:
                 }
             )
 
+    # 3b. Integridade de ligas e vínculos teams -> leagues
+    if _table_exists(conn, "leagues"):
+        bad_leagues = conn.execute(
+            """
+            SELECT leagueid, leaguename, level
+            FROM leagues
+            WHERE TRIM(COALESCE(leaguename, '')) = '' OR level < 1 OR level > 10
+            LIMIT 50
+            """
+        ).fetchall()
+        for row in bad_leagues:
+            erros.append(
+                {
+                    "codigo": "LIGA_INVALIDA",
+                    "campo": "leagues",
+                    "mensagem": (
+                        f"Liga {row['leagueid']}: nome vazio ou nível ({row['level']}) fora de 1..10."
+                    ),
+                }
+            )
+
+        if _table_exists(conn, "teams"):
+            orphan_leagues = conn.execute(
+                """
+                SELECT t.teamid, t.teamname, t.leagueid
+                FROM teams t
+                LEFT JOIN leagues l ON l.leagueid = t.leagueid
+                WHERE typeof(t.leagueid) = 'integer' AND t.leagueid > 0 AND l.leagueid IS NULL
+                LIMIT 50
+                """
+            ).fetchall()
+            for row in orphan_leagues:
+                erros.append(
+                    {
+                        "codigo": "LEAGUE_REFERENCIA_QUEBRADA",
+                        "campo": "leagueid",
+                        "mensagem": (
+                            f"Clube {row['teamname']} ({row['teamid']}) aponta para leagueid inexistente ({row['leagueid']})."
+                        ),
+                    }
+                )
+
     # 4. Avisos úteis: conflitos de headassetid > 0
     dup_faces = conn.execute(
         """

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,135 @@ def _get_meta(conn: sqlite3.Connection) -> dict[str, Any]:
     return dict(row)
 
 
+def _parse_json_obj(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(raw or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, json.JSONDecodeError):
+        return {}
+
+
+def _read_meta_schema(meta_xml: Path) -> dict[str, dict[str, Any]]:
+    """Lê campos, tipos, limites e chaves primárias de `fifa_ng_db-meta.xml`."""
+    if not meta_xml.is_file():
+        return {}
+    try:
+        tree = ET.parse(meta_xml)
+    except (ET.ParseError, OSError):
+        return {}
+    root = tree.getroot()
+    schema: dict[str, dict[str, Any]] = {}
+    for tbl in root.findall(".//table"):
+        tname = (tbl.attrib.get("name") or "").strip().lower()
+        if not tname:
+            continue
+        fields: dict[str, dict[str, Any]] = {}
+        keys: list[str] = []
+        for fld in tbl.findall(".//field"):
+            fname = (fld.attrib.get("name") or "").strip()
+            if not fname:
+                continue
+            fl = fname.lower()
+            ftype = (fld.attrib.get("type") or "").strip().upper()
+            is_key = any(
+                str(fld.attrib.get(k) or "").strip().lower() in ("1", "true", "yes")
+                for k in ("key", "primarykey", "isprimarykey")
+            )
+            low_val: int | None = None
+            high_val: int | None = None
+            try:
+                if fld.attrib.get("rangelow") is not None:
+                    low_val = int(float(fld.attrib["rangelow"]))
+            except ValueError:
+                pass
+            try:
+                if fld.attrib.get("rangehigh") is not None:
+                    high_val = int(float(fld.attrib["rangehigh"]))
+            except ValueError:
+                pass
+            fields[fl] = {
+                "name": fname,
+                "type": ftype,
+                "key": is_key,
+                "rangelow": low_val,
+                "rangehigh": high_val,
+            }
+            if is_key:
+                keys.append(fname)
+        schema[tname] = {"fields": fields, "keys": keys}
+    return schema
+
+
+def _clamp_meta_value(meta_table: dict[str, Any] | None, col: str, val: int | str) -> int | str:
+    if not meta_table or isinstance(val, str):
+        return val
+    finfo = meta_table["fields"].get(col.lower())
+    if not finfo:
+        return val
+    low = finfo.get("rangelow")
+    high = finfo.get("rangehigh")
+    if low is not None and val < low:
+        val = low
+    if high is not None and val > high:
+        val = high
+    return val
+
+
+def _filter_to_meta_fields(
+    record: dict[str, int | str],
+    meta_table: dict[str, Any] | None,
+    *,
+    exclude: set[str] | None = None,
+) -> dict[str, int | str]:
+    skip = {s.lower() for s in (exclude or set())}
+    if not meta_table or not meta_table.get("fields"):
+        return {k: v for k, v in record.items() if k.lower() not in skip}
+    allowed = meta_table["fields"]
+    out: dict[str, int | str] = {}
+    for k, v in record.items():
+        kl = k.lower()
+        if kl in skip or kl not in allowed:
+            continue
+        canon_name = allowed[kl]["name"]
+        out[canon_name] = _clamp_meta_value(meta_table, kl, v)
+    return out
+
+
+def _fill_missing_meta_defaults(
+    record: dict[str, int | str],
+    meta_table: dict[str, Any] | None,
+    template_raw: dict[str, Any] | None = None,
+) -> dict[str, int | str]:
+    out = dict(record)
+    tmpl = template_raw or {}
+    if not meta_table or not meta_table.get("fields"):
+        for k, v in tmpl.items():
+            if k not in out:
+                sc = _safe_scalar(v)
+                if sc is not None:
+                    out[k] = sc
+        return out
+
+    for fl, finfo in meta_table["fields"].items():
+        cname = finfo["name"]
+        if cname in out or fl in {k.lower() for k in out}:
+            continue
+        if fl in tmpl:
+            sc = _safe_scalar(tmpl[fl])
+            if sc is not None:
+                out[cname] = _clamp_meta_value(meta_table, fl, sc)
+                continue
+        ftype = finfo["type"]
+        if "STRING" in ftype:
+            out[cname] = ""
+        else:
+            low = finfo.get("rangelow")
+            out[cname] = max(0, low) if low is not None else 0
+    return out
+
+
 def _pending_deletions(conn: sqlite3.Connection, action: str, last_patch_at: str | None) -> list[int]:
     if last_patch_at:
         rows = conn.execute(
@@ -148,6 +278,7 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
 
     source_exists = source_db.is_file()
     meta_exists = source_meta.is_file()
+    meta_schema = _read_meta_schema(source_meta) if meta_exists else {}
     sha256_changed = False
     if source_exists and meta.get("source_db_sha256"):
         try:
@@ -164,26 +295,48 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
         "SELECT * FROM players WHERE is_custom = 1 AND is_modified = 1 ORDER BY playerid ASC"
     ).fetchall()
     referenced_name_ids: set[int] = set()
+    custom_inserted_count = 0
+    custom_updated_count = 0
     for p in custom_players:
         pd = dict(p)
-        try:
-            raw_extra = json.loads(pd.get("raw_json") or "{}")
-        except json.JSONDecodeError:
-            raw_extra = {}
-        merged = {**raw_extra, **{col: pd[col] for col in PLAYER_EXPORT_COLUMNS if col in pd}}
-        values = _clean_record(merged, exclude=INTERNAL_PLAYER_FIELDS)
+        raw_extra = _parse_json_obj(pd.get("raw_json"))
+        already_in_db = bool(raw_extra.get("patched_to_db"))
         for ncol in ("firstnameid", "lastnameid", "commonnameid", "playerjerseynameid"):
             nid = int(pd.get(ncol) or 0)
             if nid > 0:
                 referenced_name_ids.add(nid)
-        edits.append({"op": "insert_row", "table": "players", "values": values})
-        preview_items.append(
-            {
-                "tipo": "jogador_criado",
-                "entidade": f"ID {pd['playerid']}",
-                "detalhe": f"Novo jogador (OVR {pd['overallrating']}, POT {pd['potential']})",
-            }
-        )
+        if already_in_db:
+            values = _clean_record(
+                {col: pd[col] for col in PLAYER_EXPORT_COLUMNS if col != "playerid" and col in pd}
+            )
+            edits.append(
+                {
+                    "op": "update_row",
+                    "table": "players",
+                    "key": {"playerid": int(pd["playerid"])},
+                    "values": values,
+                }
+            )
+            custom_updated_count += 1
+            preview_items.append(
+                {
+                    "tipo": "jogador_editado",
+                    "entidade": f"ID {pd['playerid']}",
+                    "detalhe": f"Jogador atualizado (OVR {pd['overallrating']}, POT {pd['potential']})",
+                }
+            )
+        else:
+            merged = {**raw_extra, **{col: pd[col] for col in PLAYER_EXPORT_COLUMNS if col in pd}}
+            values = _clean_record(merged, exclude={*INTERNAL_PLAYER_FIELDS, "patched_to_db"})
+            edits.append({"op": "insert_row", "table": "players", "values": values})
+            custom_inserted_count += 1
+            preview_items.append(
+                {
+                    "tipo": "jogador_criado",
+                    "entidade": f"ID {pd['playerid']}",
+                    "detalhe": f"Novo jogador (OVR {pd['overallrating']}, POT {pd['potential']})",
+                }
+            )
 
     new_names_count = 0
     for nid in sorted(referenced_name_ids):
@@ -248,48 +401,59 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
             }
         )
 
-    # 4. Clubes criados/editados (lendo flags em raw_json sem alterar schema.sql)
+    # 4. Clubes criados/editados (lendo flags em raw_json e filtrando pelo XML quando disponível)
+    team_meta = meta_schema.get("teams")
     team_rows = conn.execute("SELECT * FROM teams ORDER BY teamid ASC").fetchall()
+    template_team_raw: dict[str, Any] = {}
+    for tr in team_rows:
+        tr_raw = _parse_json_obj(tr["raw_json"])
+        if not tr_raw.get("is_custom") and tr_raw:
+            template_team_raw = tr_raw
+            break
+
     clubs_created = 0
     clubs_edited = 0
+    touched_team_ids: set[int] = set()
     for t in team_rows:
         td = dict(t)
-        try:
-            raw_obj = json.loads(td.get("raw_json") or "{}")
-        except json.JSONDecodeError:
-            raw_obj = {}
-        is_c = bool(raw_obj.get("is_custom"))
+        raw_obj = _parse_json_obj(td.get("raw_json"))
+        is_c = bool(raw_obj.get("is_custom")) and not bool(raw_obj.get("patched_to_db"))
         is_m = bool(raw_obj.get("is_modified"))
         if not is_m:
             continue
+        tid = int(td["teamid"])
+        touched_team_ids.add(tid)
         base_vals = _clean_record(
             {col: td[col] for col in TEAM_EXPORT_COLUMNS if col in td}
         )
         if is_c:
-            edits.append({"op": "insert_row", "table": "teams", "values": base_vals})
+            full_vals = _fill_missing_meta_defaults(base_vals, team_meta, template_team_raw)
+            filtered_vals = _filter_to_meta_fields(full_vals, team_meta)
+            edits.append({"op": "insert_row", "table": "teams", "values": filtered_vals})
             clubs_created += 1
             preview_items.append(
                 {
                     "tipo": "clube_criado",
-                    "entidade": f"{td['teamname']} (ID {td['teamid']})",
+                    "entidade": f"{td['teamname']} (ID {tid})",
                     "detalhe": "Novo clube adicionado",
                 }
             )
         else:
-            upd_vals = {k: v for k, v in base_vals.items() if k != "teamid"}
-            edits.append(
-                {
-                    "op": "update_row",
-                    "table": "teams",
-                    "key": {"teamid": int(td["teamid"])},
-                    "values": upd_vals,
-                }
-            )
+            upd_vals = _filter_to_meta_fields(base_vals, team_meta, exclude={"teamid"})
+            if upd_vals:
+                edits.append(
+                    {
+                        "op": "update_row",
+                        "table": "teams",
+                        "key": {"teamid": tid},
+                        "values": upd_vals,
+                    }
+                )
             clubs_edited += 1
             preview_items.append(
                 {
                     "tipo": "clube_editado",
-                    "entidade": f"{td['teamname']} (ID {td['teamid']})",
+                    "entidade": f"{td['teamname']} (ID {tid})",
                     "detalhe": "Dados do clube atualizados",
                 }
             )
@@ -307,6 +471,234 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
             }
         )
 
+    # 4b. Ligas criadas, editadas e excluídas (`leagues`)
+    league_meta = meta_schema.get("leagues")
+    league_fields = set(league_meta["fields"].keys()) if league_meta else None
+    league_rows = conn.execute("SELECT * FROM leagues ORDER BY leagueid ASC").fetchall()
+    template_league_raw: dict[str, Any] = {}
+    for lr in league_rows:
+        lr_raw = _parse_json_obj(lr["raw_json"])
+        if not lr["is_custom"] and lr_raw:
+            template_league_raw = lr_raw
+            break
+
+    leagues_created = 0
+    leagues_edited = 0
+    for lr in league_rows:
+        ld = dict(lr)
+        if not int(ld.get("is_modified") or 0):
+            continue
+        lid = int(ld["leagueid"])
+        raw_obj = _parse_json_obj(ld.get("raw_json"))
+        is_new_in_db = bool(ld.get("is_custom")) and not bool(raw_obj.get("patched_to_db"))
+
+        if league_fields is not None:
+            country_col = "countryid" if "countryid" in league_fields else (
+                "nationid" if "nationid" in league_fields else "countryid"
+            )
+        else:
+            country_col = "nationid" if ("nationid" in raw_obj and "countryid" not in raw_obj) else "countryid"
+
+        raw_country = raw_obj.get(country_col)
+        country_val = int(ld["nationid"]) if ld["nationid"] is not None else (
+            int(raw_country) if raw_country not in (None, "") else 0
+        )
+        level_val = max(1, min(10, int(ld.get("level") or 1)))
+        base_lg: dict[str, int | str] = {
+            "leagueid": lid,
+            "leaguename": str(ld.get("leaguename") or f"Liga {lid}"),
+            country_col: country_val,
+            "level": level_val,
+        }
+        if (league_fields is not None and "leagueabbr" in league_fields) or (
+            league_fields is None and "leagueabbr" in raw_obj
+        ):
+            base_lg["leagueabbr"] = str(ld.get("leagueabbr") or "")
+
+        if is_new_in_db:
+            full_lg = _fill_missing_meta_defaults(base_lg, league_meta, template_league_raw)
+            filtered_lg = _filter_to_meta_fields(full_lg, league_meta)
+            edits.append({"op": "insert_row", "table": "leagues", "values": filtered_lg})
+            leagues_created += 1
+            preview_items.append(
+                {
+                    "tipo": "liga_criada",
+                    "entidade": f"{ld['leaguename']} (ID {lid})",
+                    "detalhe": f"Nova liga (Nível {level_val})",
+                }
+            )
+        else:
+            upd_lg = _filter_to_meta_fields(base_lg, league_meta, exclude={"leagueid"})
+            if upd_lg:
+                edits.append(
+                    {
+                        "op": "update_row",
+                        "table": "leagues",
+                        "key": {"leagueid": lid},
+                        "values": upd_lg,
+                    }
+                )
+            leagues_edited += 1
+            preview_items.append(
+                {
+                    "tipo": "liga_editada",
+                    "entidade": f"{ld['leaguename']} (ID {lid})",
+                    "detalhe": f"Liga atualizada (Nível {level_val})",
+                }
+            )
+
+    deleted_league_ids = _pending_deletions(conn, "exclusao_liga", last_patch_at)
+    existing_league_ids = {int(lr["leagueid"]) for lr in league_rows}
+    deleted_league_ids = [lid for lid in deleted_league_ids if lid not in existing_league_ids]
+    if deleted_league_ids and source_exists and meta_exists:
+        try:
+            src_lg_rows = read_table(source_db, source_meta, "leagues").get("rows", [])
+            src_league_ids = {int(r["leagueid"]) for r in src_lg_rows if r.get("leagueid") is not None}
+            deleted_league_ids = [lid for lid in deleted_league_ids if lid in src_league_ids]
+        except T3DBError:
+            pass
+    for lid in deleted_league_ids:
+        edits.append({"op": "delete_row", "table": "leagues", "key": {"leagueid": lid}})
+        preview_items.append(
+            {
+                "tipo": "liga_excluida",
+                "entidade": f"Liga ID {lid}",
+                "detalhe": "Liga removida do banco",
+            }
+        )
+
+    # 4c. Vínculos Liga <-> Clube (`leagueteamlinks`) quando clubes ou ligas mudaram
+    league_team_changes = 0
+    if source_exists and meta_exists and (touched_team_ids or deleted_club_ids or deleted_league_ids):
+        ltl_meta = meta_schema.get("leagueteamlinks")
+        if ltl_meta is not None or not meta_schema:
+            try:
+                src_ltl_rows = read_table(source_db, source_meta, "leagueteamlinks").get("rows", [])
+            except T3DBError:
+                src_ltl_rows = []
+            if src_ltl_rows or touched_team_ids:
+                ltl_keys = ltl_meta["keys"] if (ltl_meta and ltl_meta.get("keys")) else []
+                template_ltl = _clean_record(src_ltl_rows[0]) if src_ltl_rows else {}
+                max_akey = max(
+                    (
+                        int(r["artificialkey"])
+                        for r in src_ltl_rows
+                        if r.get("artificialkey") is not None
+                    ),
+                    default=0,
+                )
+
+                def _ltl_key_for(row_dict: dict[str, Any]) -> dict[str, int | str]:
+                    if ltl_keys:
+                        return {
+                            kf: _safe_scalar(row_dict.get(kf)) or 0
+                            for kf in ltl_keys
+                        }
+                    if "artificialkey" in row_dict and row_dict["artificialkey"] is not None:
+                        return {"artificialkey": int(row_dict["artificialkey"])}
+                    return {
+                        "leagueid": int(row_dict["leagueid"]),
+                        "teamid": int(row_dict["teamid"]),
+                    }
+
+                queued_ltl_deletes: set[tuple[tuple[str, Any], ...]] = set()
+
+                def _queue_ltl_delete(row_dict: dict[str, Any], detail: str) -> None:
+                    nonlocal league_team_changes
+                    kdict = _ltl_key_for(row_dict)
+                    sig = tuple(sorted(kdict.items()))
+                    if sig in queued_ltl_deletes:
+                        return
+                    queued_ltl_deletes.add(sig)
+                    edits.append({"op": "delete_row", "table": "leagueteamlinks", "key": kdict})
+                    league_team_changes += 1
+                    preview_items.append(
+                        {
+                            "tipo": "vinculo_liga",
+                            "entidade": f"Liga {row_dict.get('leagueid')} ✕ Clube {row_dict.get('teamid')}",
+                            "detalhe": detail,
+                        }
+                    )
+
+                by_team_ltl: dict[int, list[dict[str, Any]]] = {}
+                deleted_club_set = set(deleted_club_ids)
+                deleted_league_set = set(deleted_league_ids)
+                for sr in src_ltl_rows:
+                    if sr.get("teamid") is None or sr.get("leagueid") is None:
+                        continue
+                    stid = int(sr["teamid"])
+                    slid = int(sr["leagueid"])
+                    if stid in deleted_club_set or slid in deleted_league_set:
+                        _queue_ltl_delete(sr, "Vínculo liga–clube removido")
+                        continue
+                    by_team_ltl.setdefault(stid, []).append(sr)
+
+                team_league_by_id = {
+                    int(t["teamid"]): (
+                        int(t["leagueid"]) if str(t["leagueid"] or "").isdigit() and int(t["leagueid"]) > 0 else None
+                    )
+                    for t in team_rows
+                }
+                for tid in sorted(touched_team_ids):
+                    desired_lid = team_league_by_id.get(tid)
+                    current_rows = by_team_ltl.get(tid, [])
+                    current_lids = [int(r["leagueid"]) for r in current_rows]
+                    if desired_lid is None:
+                        for old_row in current_rows:
+                            _queue_ltl_delete(old_row, "Clube desvinculado da liga")
+                        continue
+                    if desired_lid in current_lids:
+                        continue
+                    # Move vínculo antigo (quando único) ou insere novo vínculo para o clube
+                    if len(current_rows) == 1 and ltl_keys == ["artificialkey"]:
+                        old_row = current_rows[0]
+                        edits.append(
+                            {
+                                "op": "update_row",
+                                "table": "leagueteamlinks",
+                                "key": _ltl_key_for(old_row),
+                                "values": {"leagueid": desired_lid},
+                            }
+                        )
+                        league_team_changes += 1
+                        preview_items.append(
+                            {
+                                "tipo": "vinculo_liga",
+                                "entidade": f"Clube {tid} → Liga {desired_lid}",
+                                "detalhe": f"Movido da liga {old_row.get('leagueid')} para {desired_lid}",
+                            }
+                        )
+                    else:
+                        preserved_base: dict[str, Any] = {}
+                        if len(current_rows) == 1:
+                            old_row = current_rows[0]
+                            preserved_base = _clean_record(old_row)
+                            _queue_ltl_delete(old_row, f"Clube movido da liga {old_row.get('leagueid')}")
+                        new_ltl: dict[str, int | str] = {
+                            **template_ltl,
+                            **preserved_base,
+                            "leagueid": desired_lid,
+                            "teamid": tid,
+                        }
+                        if (ltl_meta and "artificialkey" in ltl_meta["fields"]) or (
+                            "artificialkey" in new_ltl
+                        ):
+                            max_akey += 1
+                            new_ltl["artificialkey"] = max_akey
+                        new_ltl = _fill_missing_meta_defaults(new_ltl, ltl_meta, template_ltl)
+                        filtered_ltl = _filter_to_meta_fields(new_ltl, ltl_meta)
+                        edits.append(
+                            {"op": "insert_row", "table": "leagueteamlinks", "values": filtered_ltl}
+                        )
+                        league_team_changes += 1
+                        preview_items.append(
+                            {
+                                "tipo": "vinculo_liga",
+                                "entidade": f"Liga {desired_lid} ← Clube {tid}",
+                                "detalhe": "Clube vinculado à liga",
+                            }
+                        )
+
     # 5. Vínculos de elenco / transferências (teamplayerlinks)
     link_rows = conn.execute("SELECT * FROM teamplayerlinks ORDER BY artificialkey ASC").fetchall()
     links_added = 0
@@ -316,10 +708,7 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
         tid = int(lr["teamid"])
         pid = int(lr["playerid"])
         current_link_pairs.add((tid, pid))
-        try:
-            raw_obj = json.loads(lr["raw_json"] or "{}")
-        except json.JSONDecodeError:
-            raw_obj = {}
+        raw_obj = _parse_json_obj(lr["raw_json"])
         status = raw_obj.get("link_status")
         if status == "added":
             edits.append(
@@ -401,27 +790,36 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
                 }
             )
 
-    # 6. Avisos informativos sobre ligas, logos e kits PNG (ativos fora do .db principal)
-    ligas_modificadas = conn.execute(
-        "SELECT COUNT(*) AS total FROM leagues WHERE is_modified = 1 OR is_custom = 1"
-    ).fetchone()["total"]
-    logos_pendentes = conn.execute(
+    # 6. Avisos informativos sobre imagens personalizadas fora do .db principal
+    club_logos_pendentes = conn.execute(
         "SELECT COUNT(*) AS total FROM team_assets WHERE logo_path IS NOT NULL"
     ).fetchone()["total"]
+    league_logos_pendentes = 0
+    for lr in league_rows:
+        lraw = _parse_json_obj(lr["raw_json"])
+        if lraw.get("logo_256_file"):
+            league_logos_pendentes += 1
+        if lraw.get("logo_banner_file"):
+            league_logos_pendentes += 1
+    logos_pendentes = int(club_logos_pendentes) + league_logos_pendentes
     kits_pendentes = conn.execute(
         "SELECT COUNT(*) AS total FROM team_kits WHERE image_path IS NOT NULL"
     ).fetchone()["total"]
 
     resumo = {
-        "jogadores_editados": len(edited_players),
-        "jogadores_criados": len(custom_players),
+        "jogadores_editados": len(edited_players) + custom_updated_count,
+        "jogadores_criados": custom_inserted_count,
         "jogadores_excluidos": len(deleted_player_ids),
         "nomes_novos": new_names_count,
         "clubes_editados": clubs_edited,
         "clubes_criados": clubs_created,
         "clubes_excluidos": len(deleted_club_ids),
+        "ligas_editadas": leagues_edited,
+        "ligas_criadas": leagues_created,
+        "ligas_excluidas": len(deleted_league_ids),
+        "ligas_modificadas": leagues_edited + leagues_created + len(deleted_league_ids),
+        "vinculos_liga_alterados": league_team_changes,
         "vinculos_alterados": links_added + links_updated + len(removed_pairs),
-        "ligas_modificadas": int(ligas_modificadas),
         "logos_pendentes": int(logos_pendentes),
         "kits_pendentes": int(kits_pendentes),
         "total_operacoes": len(edits),
@@ -450,25 +848,55 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def _mark_exported_clean(conn: sqlite3.Connection, new_sha256: str | None, backup_dir: str | None) -> None:
     """Limpa flags `is_modified` após gravação bem-sucedida para o próximo patch ser incremental."""
+    custom_players = conn.execute(
+        "SELECT playerid, raw_json FROM players WHERE is_custom = 1 AND is_modified = 1"
+    ).fetchall()
+    for cp in custom_players:
+        praw = _parse_json_obj(cp["raw_json"])
+        if not praw.get("patched_to_db"):
+            praw["patched_to_db"] = True
+            conn.execute(
+                "UPDATE players SET raw_json = ? WHERE playerid = ?",
+                (json.dumps(praw, ensure_ascii=False), int(cp["playerid"])),
+            )
     conn.execute("UPDATE players SET is_modified = 0 WHERE is_modified = 1")
+
     team_rows = conn.execute("SELECT teamid, raw_json FROM teams").fetchall()
     for t in team_rows:
-        try:
-            raw_obj = json.loads(t["raw_json"] or "{}")
-        except json.JSONDecodeError:
-            continue
+        raw_obj = _parse_json_obj(t["raw_json"])
+        changed = False
+        if raw_obj.get("is_custom") and not raw_obj.get("patched_to_db"):
+            raw_obj["patched_to_db"] = True
+            changed = True
         if raw_obj.get("is_modified"):
             raw_obj["is_modified"] = False
+            changed = True
+        if changed:
             conn.execute(
                 "UPDATE teams SET raw_json = ? WHERE teamid = ?",
                 (json.dumps(raw_obj, ensure_ascii=False), int(t["teamid"])),
             )
+
+    league_rows = conn.execute(
+        "SELECT leagueid, is_custom, raw_json FROM leagues WHERE is_modified = 1 OR is_custom = 1"
+    ).fetchall()
+    for lg in league_rows:
+        lraw = _parse_json_obj(lg["raw_json"])
+        if lg["is_custom"] and not lraw.get("patched_to_db"):
+            lraw["patched_to_db"] = True
+            conn.execute(
+                "UPDATE leagues SET raw_json = ?, is_modified = 0 WHERE leagueid = ?",
+                (json.dumps(lraw, ensure_ascii=False), int(lg["leagueid"])),
+            )
+        else:
+            conn.execute(
+                "UPDATE leagues SET is_modified = 0 WHERE leagueid = ?",
+                (int(lg["leagueid"]),),
+            )
+
     link_rows = conn.execute("SELECT artificialkey, raw_json FROM teamplayerlinks").fetchall()
     for lr in link_rows:
-        try:
-            raw_obj = json.loads(lr["raw_json"] or "{}")
-        except json.JSONDecodeError:
-            continue
+        raw_obj = _parse_json_obj(lr["raw_json"])
         if "link_status" in raw_obj:
             raw_obj.pop("link_status", None)
             conn.execute(
@@ -503,7 +931,7 @@ def export_patch_copy(
     if not plan["source_exists"] or not plan["meta_exists"]:
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
     if not plan["edits"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores ou clubes para exportar.")
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas ou clubes para exportar.")
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = (exports_root / f"{project_id}_{ts}").resolve()
@@ -564,7 +992,7 @@ def apply_patch_to_game(
     if not plan["source_exists"] or not plan["meta_exists"]:
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
     if not plan["edits"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores ou clubes para aplicar.")
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas ou clubes para aplicar.")
 
     source_db = Path(plan["source_db_path"])
     source_meta = Path(plan["source_meta_xml"])

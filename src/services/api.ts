@@ -854,7 +854,11 @@ export interface PatchPreview {
     clubes_criados: number;
     clubes_excluidos: number;
     vinculos_alterados?: number;
+    ligas_editadas?: number;
+    ligas_criadas?: number;
+    ligas_excluidas?: number;
     ligas_modificadas: number;
+    vinculos_liga_alterados?: number;
     logos_pendentes: number;
     kits_pendentes: number;
     total_operacoes: number;
