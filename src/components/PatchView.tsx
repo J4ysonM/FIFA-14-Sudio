@@ -19,6 +19,7 @@ import {
   type PatchExportResult,
   type PatchPreview,
 } from '../services/api';
+import { CrashLogAnalyzer } from './CrashLogAnalyzer';
 
 interface PatchViewProps {
   projectId: string;
@@ -40,6 +41,10 @@ const OP_LABELS: Record<string, string> = {
   vinculo_criado: 'Transferência / entrada',
   vinculo_editado: 'Camisa / capitão',
   vinculo_excluido: 'Jogador liberado',
+  escudo_clube: 'Escudo (.dds)',
+  logo_liga: 'Logo liga (.dds)',
+  kit_textura: 'Uniforme (.rx3)',
+  rosto_jogador: 'Rosto 2D (.dds)',
 };
 
 function formatBytes(bytes: number): string {
@@ -127,9 +132,13 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
     setRestoring(true);
     try {
       const res = await api.restoreBackup(projectId, restoreTarget.backup_id);
+      const gfxNote =
+        (res.graficos_restaurados ?? 0) > 0
+          ? `, ${res.graficos_restaurados} gráfico(s)/.bh revertido(s)`
+          : '';
       onNotify(
         'success',
-        `Backup ${res.backup_id} restaurado com sucesso (${res.squads_restaurados.length} squad(s) devolvido(s)).`,
+        `Backup ${res.backup_id} restaurado com sucesso (${res.squads_restaurados.length} squad(s) devolvido(s)${gfxNote}).`,
       );
       setRestoreTarget(null);
       setLastResult(null);
@@ -202,7 +211,11 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                           <p className="font-semibold">
                             Patch aplicado com sucesso no FIFA 14 ({lastResult.data.operacoes}{' '}
                             operação(ões) · {lastResult.data.jogadores_verificados.toLocaleString('pt-BR')}{' '}
-                            jogadores verificados).
+                            jogadores verificados
+                            {(lastResult.data.graficos_aplicados ?? 0) > 0
+                              ? ` · ${lastResult.data.graficos_aplicados} arquivo(s) gráfico(s) gravado(s)`
+                              : ''}
+                            ).
                           </p>
                           <p className="text-[11px]">
                             Backup salvo: <code className="font-mono">{lastResult.data.backup_dir}</code>
@@ -215,16 +228,17 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                             <Folder className="h-3 w-3" />
                             Abrir pasta do backup
                           </button>
+                          {(lastResult.data.bh_atualizados ?? 0) > 0 && (
+                            <p className="text-[11px]">
+                              Índices <code>.bh</code> atualizados automaticamente (
+                              {lastResult.data.bh_atualizados} arquivo(s)) para o FIFA 14 carregar os
+                              escudos, kits, logos e rostos personalizados.
+                            </p>
+                          )}
                           {lastResult.data.squads_removidos.length > 0 && (
                             <p className="text-[11px]">
                               Elencos em cache limpos (arquivados no backup):{' '}
                               {lastResult.data.squads_removidos.join(', ')}
-                            </p>
-                          )}
-                          {lastResult.data.arquivos_bh.length > 0 && (
-                            <p className="text-[11px] text-[#3f6212]">
-                              Dica: se você adicionar arquivos externos (.rx3), regenere os índices{' '}
-                              <code>.bh</code> usando seu regenerador antes de abrir o jogo.
                             </p>
                           )}
                         </>
@@ -232,7 +246,11 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                         <>
                           <p className="font-semibold">
                             Cópia patcheada gerada sem alterar o jogo original (
-                            {lastResult.data.operacoes} operação(ões)).
+                            {lastResult.data.operacoes} operação(ões)
+                            {(lastResult.data.graficos_exportados ?? 0) > 0
+                              ? ` · ${lastResult.data.graficos_exportados} gráfico(s) .dds/.rx3`
+                              : ''}
+                            ).
                           </p>
                           <p className="break-all text-[11px]">
                             Arquivo: <code className="font-mono">{lastResult.data.arquivo}</code> (
@@ -316,7 +334,7 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
               )}
 
               {/* Resumo numérico */}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
                   <div className="text-[11px] text-[#555]">Jogadores alterados</div>
                   <div className="font-mono text-[16px] font-semibold text-[#111]">
@@ -364,6 +382,19 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                   </div>
                 </div>
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
+                  <div className="text-[11px] text-[#555]">Imagens (.dds/.rx3)</div>
+                  <div className="font-mono text-[16px] font-semibold text-[#111]">
+                    {preview.resumo.graficos_pendentes ??
+                      preview.resumo.logos_pendentes +
+                        preview.resumo.kits_pendentes +
+                        (preview.resumo.rostos_pendentes ?? 0)}
+                  </div>
+                  <div className="text-[10px] text-[#666]">
+                    {preview.resumo.logos_pendentes} logo · {preview.resumo.kits_pendentes} kit ·{' '}
+                    {preview.resumo.rostos_pendentes ?? 0} rosto
+                  </div>
+                </div>
+                <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
                   <div className="text-[11px] text-[#555]">Squads em cache</div>
                   <div className="font-mono text-[16px] font-semibold text-[#111]">
                     {preview.arquivos_squad.length}
@@ -374,13 +405,29 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                 </div>
               </div>
 
-              {(preview.resumo.logos_pendentes > 0 || preview.resumo.kits_pendentes > 0) && (
-                <div className="border border-[#0078d7]/40 bg-[#f0f7fe] px-3 py-2 text-[11px] text-[#003c74]">
-                  <strong>Observação:</strong> alterações de jogadores, ligas, clubes e
-                  transferências são gravadas direto no <code>fifa_ng_db.db</code>. Apenas imagens
-                  personalizadas fora do banco ({preview.resumo.logos_pendentes} logo(s) e{' '}
-                  {preview.resumo.kits_pendentes} textura(s) de uniforme em PNG) permanecem salvas
-                  no projeto isolado até a exportação gráfica <code>.rx3</code>.
+              {(preview.resumo.graficos_pendentes ?? 0) > 0 && (
+                <div
+                  className={`border px-3 py-2 text-[11px] ${
+                    preview.game_dir_exists === false
+                      ? 'border-[#d97706] bg-[#fffbeb] text-[#92400e]'
+                      : 'border-[#0078d7]/40 bg-[#f0f7fe] text-[#003c74]'
+                  }`}
+                >
+                  {preview.game_dir_exists === false ? (
+                    <>
+                      <strong>Atenção:</strong> pasta <code>Game</code> do FIFA 14 não detectada
+                      para gravar os gráficos personalizados (use &ldquo;Exportar cópia segura&rdquo;
+                      ou aponte um projeto dentro da pasta do jogo).
+                    </>
+                  ) : (
+                    <>
+                      <strong>Gráficos prontos para gravação:</strong> {preview.resumo.logos_pendentes}{' '}
+                      escudo(s)/logo(s), {preview.resumo.kits_pendentes} uniforme(s) e{' '}
+                      {preview.resumo.rostos_pendentes ?? 0} rosto(s) serão convertidos para{' '}
+                      <code>.dds</code> e <code>.rx3</code> em <code>Game/data</code> com
+                      desbloqueio automático dos arquivos <code>.bh</code> e backup completo.
+                    </>
+                  )}
                 </div>
               )}
 
@@ -391,8 +438,8 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                 </legend>
                 {preview.itens.length === 0 ? (
                   <p className="py-4 text-center text-[#555]">
-                    Nenhuma alteração pendente desde o último patch. Edite jogadores, ligas ou
-                    clubes para preparar um novo patch.
+                    Nenhuma alteração pendente desde o último patch. Edite jogadores, ligas, clubes
+                    ou envie imagens personalizadas para preparar um novo patch.
                   </p>
                 ) : (
                   <div className="max-h-56 overflow-auto border border-[#d0d5db]">
@@ -489,6 +536,9 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
           ) : null}
         </div>
       </div>
+
+      {/* Analisador de Crash & Modo Carreira */}
+      <CrashLogAnalyzer projectId={projectId} compact onNotify={onNotify} />
 
       {/* Painel de Backups e Rollback */}
       <div className="border border-[#7a8694] bg-[#f5f6f7] shadow-sm">

@@ -186,6 +186,86 @@ def atomic_replace_file(staged_file: Path, target_file: Path) -> None:
         ) from exc
 
 
+def apply_gfx_with_backup(
+    game_dir: Path,
+    rendered_files: list[tuple[str, bytes]],
+    bh_patches: list[tuple[Path, bytes]],
+    backup_dir: Path,
+) -> dict[str, Any]:
+    """Grava `.dds`/`.rx3` soltos e `.bh` atualizados com backup completo para rollback."""
+    game_root = game_dir.resolve()
+    gfx_backup_dir = (backup_dir / "gfx_backup").resolve()
+    bh_backup_dir = gfx_backup_dir / "bh"
+    loose_backup_dir = gfx_backup_dir / "loose"
+
+    bh_manifest: list[dict[str, str]] = []
+    loose_overwritten: list[dict[str, str]] = []
+    loose_created: list[str] = []
+
+    for bh_path, new_bh_bytes in bh_patches:
+        bh_resolved = bh_path.resolve()
+        try:
+            rel_bh = bh_resolved.relative_to(game_root).as_posix()
+        except ValueError:
+            rel_bh = bh_resolved.name
+        bak_bh = (bh_backup_dir / rel_bh).resolve()
+        bak_bh.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(bh_resolved, bak_bh)
+        bh_manifest.append({"original": str(bh_resolved), "backup": str(bak_bh)})
+
+        tmp_bh = bh_resolved.parent / f".{bh_resolved.name}.fifa14studio.tmp"
+        try:
+            tmp_bh.write_bytes(new_bh_bytes)
+            os.replace(tmp_bh, bh_resolved)
+        except OSError as exc:
+            tmp_bh.unlink(missing_ok=True)
+            raise SafetyError(
+                f"Não foi possível atualizar '{bh_resolved.name}'. Feche o FIFA 14 antes de aplicar. ({exc})"
+            ) from exc
+
+    for vpath, content in rendered_files:
+        norm_rel = vpath.strip().lstrip("/\\").replace("\\", "/")
+        target = (game_root / norm_rel).resolve()
+        if not target.is_relative_to(game_root):
+            raise SafetyError(f"Caminho gráfico inválido fora da pasta do jogo: {vpath}")
+        if target.is_file():
+            bak_file = (loose_backup_dir / norm_rel).resolve()
+            bak_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, bak_file)
+            loose_overwritten.append({"original": str(target), "backup": str(bak_file)})
+        else:
+            loose_created.append(str(target))
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_gfx = target.parent / f".{target.name}.fifa14studio.tmp"
+        try:
+            tmp_gfx.write_bytes(content)
+            os.replace(tmp_gfx, target)
+        except OSError as exc:
+            tmp_gfx.unlink(missing_ok=True)
+            raise SafetyError(
+                f"Não foi possível gravar gráfico '{target.name}'. Feche o FIFA 14 antes de aplicar. ({exc})"
+            ) from exc
+
+    manifest_path = backup_dir / "manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["gfx_backup"] = {
+            "bh_files": bh_manifest,
+            "loose_overwritten": loose_overwritten,
+            "loose_created": loose_created,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    return {
+        "files_written": len(rendered_files),
+        "bh_updated": len(bh_manifest),
+    }
+
+
 def list_backups(backup_root: Path, project_id: str) -> list[dict[str, Any]]:
     """Lista backups disponíveis para o projeto (do mais recente para o mais antigo)."""
     if not SAFE_ID_RE.match(project_id):
@@ -251,10 +331,33 @@ def restore_backup(backup_root: Path, project_id: str, backup_id: str) -> dict[s
             shutil.copy2(src, dst)
             restored_squads.append(item["nome"])
 
+    restored_gfx = 0
+    gfx_bak = manifest.get("gfx_backup")
+    if isinstance(gfx_bak, dict):
+        for entry in gfx_bak.get("bh_files", []):
+            bak = Path(entry["backup"])
+            orig = Path(entry["original"])
+            if bak.is_file() and orig.parent.is_dir():
+                atomic_replace_file(bak, orig)
+                restored_gfx += 1
+        for entry in gfx_bak.get("loose_overwritten", []):
+            bak = Path(entry["backup"])
+            orig = Path(entry["original"])
+            if bak.is_file():
+                orig.parent.mkdir(parents=True, exist_ok=True)
+                atomic_replace_file(bak, orig)
+                restored_gfx += 1
+        for created_path in gfx_bak.get("loose_created", []):
+            target = Path(created_path)
+            if target.is_file():
+                target.unlink(missing_ok=True)
+                restored_gfx += 1
+
     return {
         "restaurado": True,
         "backup_id": backup_id,
         "destino": str(target_db),
         "sha256": actual_hash,
         "squads_restaurados": restored_squads,
+        "graficos_restaurados": restored_gfx,
     }

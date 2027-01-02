@@ -78,6 +78,57 @@ export interface ValidationReport {
   avisos: ValidationIssue[];
 }
 
+export type CrashSeverity = 'critico' | 'alto' | 'aviso' | 'info';
+export type CrashCategory = '1_julho' | 'ids' | 'ligas' | 'elencos' | 'graficos' | 'sistema' | 'log';
+
+export interface CrashDiagnostic {
+  codigo: string;
+  severidade: CrashSeverity;
+  categoria: CrashCategory;
+  titulo: string;
+  detalhe: string;
+  solucao: string;
+  evidencias: string[];
+}
+
+export interface CrashCitedId {
+  tipo: 'playerid' | 'teamid' | 'leagueid';
+  id: number;
+  encontrado_no_projeto: boolean;
+  detalhe: string;
+}
+
+export interface DetectedCrashLog {
+  nome: string;
+  caminho: string;
+  tamanho_bytes: number;
+  modificado_em: string;
+  origem: 'documents' | 'game' | 'studio';
+}
+
+export interface CrashAnalysisResult {
+  resumo: {
+    risco_geral: 'baixo' | 'medio' | 'alto' | 'critico';
+    total_diagnosticos: number;
+    criticos: number;
+    avisos: number;
+    checagens_ok: number;
+    arquivos_log_encontrados: number;
+    squads_em_cache: number;
+  };
+  diagnosticos: CrashDiagnostic[];
+  ids_citados_no_log: CrashCitedId[];
+  logs_detectados: DetectedCrashLog[];
+  log_analisado: {
+    origem: string;
+    nome: string;
+    tamanho_bytes: number;
+    linhas_lidas: number;
+    codigos_erro: string[];
+    modulos: string[];
+  } | null;
+}
+
 export interface CsvPreviewResult {
   total_linhas: number;
   encoding: string;
@@ -258,6 +309,36 @@ export const api = {
     request<ValidationReport>(`/api/projects/${encodeURIComponent(projectId)}/validate`, {
       method: 'POST',
     }),
+
+  scanCrashLogs: (projectId: string) =>
+    request<CrashAnalysisResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/crash-logs`,
+    ),
+
+  analyzeCrashLog: (
+    projectId: string,
+    payload: { texto?: string; caminho_log?: string },
+  ) =>
+    request<CrashAnalysisResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/analyze-crash`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  uploadCrashLog: (projectId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<CrashAnalysisResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/analyze-crash/upload`,
+      {
+        method: 'POST',
+        body: form,
+      },
+    );
+  },
 
   previewCsv: (projectId: string, file: File, mapping: Record<string, string>) => {
     const form = new FormData();
@@ -838,6 +919,7 @@ export interface PatchPreview {
   source_meta_xml: string;
   source_exists: boolean;
   meta_exists: boolean;
+  game_dir_exists?: boolean;
   sha256_alterado: boolean;
   last_patch_at: string | null;
   last_backup_path: string | null;
@@ -861,6 +943,8 @@ export interface PatchPreview {
     vinculos_liga_alterados?: number;
     logos_pendentes: number;
     kits_pendentes: number;
+    rostos_pendentes?: number;
+    graficos_pendentes?: number;
     total_operacoes: number;
   };
   itens: Array<{ tipo: string; entidade: string; detalhe: string }>;
@@ -874,6 +958,8 @@ export interface PatchApplyResult {
   operacoes: number;
   bytes: number;
   jogadores_verificados: number;
+  graficos_aplicados?: number;
+  bh_atualizados?: number;
   squads_removidos: string[];
   arquivos_bh: string[];
   novo_sha256: string;
@@ -884,6 +970,7 @@ export interface PatchExportResult {
   arquivo: string;
   bytes: number;
   operacoes: number;
+  graficos_exportados?: number;
   jogadores_verificados: number;
   sha256: string;
 }
@@ -906,6 +993,7 @@ export interface BackupRestoreResult {
   destino: string;
   sha256: string;
   squads_restaurados: string[];
+  graficos_restaurados?: number;
 }
 
 export interface UndoEntry {

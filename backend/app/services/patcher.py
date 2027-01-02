@@ -10,6 +10,7 @@ Regras de segurança:
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import tempfile
 import xml.etree.ElementTree as ET
@@ -19,6 +20,7 @@ from typing import Any
 
 from backend.app.core.safety import (
     SafetyError,
+    apply_gfx_with_backup,
     archive_and_clear_squad_files,
     atomic_replace_file,
     create_backup,
@@ -28,6 +30,20 @@ from backend.app.core.safety import (
     sha256_file,
 )
 from backend.app.services.clubs_service import ensure_club_tables
+from backend.app.services.fifa14_assets import (
+    PROJECTS_DIR,
+    SAFE_PROJECT_ID,
+    find_game_dir,
+    invalidate_game_index_cache,
+)
+from backend.app.services.gfx_exporter import (
+    GfxExportError,
+    _scan_bh_files,
+    collect_pending_gfx_ops,
+    mark_gfx_exported,
+    render_gfx_files,
+    strip_conflicting_bh_entries,
+)
 from backend.app.services.t3db_bridge import T3DBError, apply_batch, read_table
 from backend.app.services.validator import ATTRIBUTE_COLUMNS, validate_project
 
@@ -263,7 +279,23 @@ def _pending_deletions(conn: sqlite3.Connection, action: str, last_patch_at: str
     return [int(r["entity_id"]) for r in rows]
 
 
-def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
+def _resolve_game_dir(conn: sqlite3.Connection, meta: dict[str, Any]) -> Path | None:
+    game_dir = find_game_dir(conn)
+    if game_dir is not None:
+        return game_dir
+    install_raw = str(meta.get("fifa_install_path") or "").strip()
+    if install_raw:
+        cand = Path(install_raw)
+        if cand.is_dir() and (cand / "data").is_dir():
+            return cand
+    return None
+
+
+def build_patch_plan(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    assets_root: Path | None = None,
+) -> dict[str, Any]:
     """Constrói o plano completo de diff e validações antes de gravar no jogo."""
     ensure_club_tables(conn)
     meta = _get_meta(conn)
@@ -790,21 +822,60 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
                 }
             )
 
-    # 6. Avisos informativos sobre imagens personalizadas fora do .db principal
-    club_logos_pendentes = conn.execute(
-        "SELECT COUNT(*) AS total FROM team_assets WHERE logo_path IS NOT NULL"
-    ).fetchone()["total"]
-    league_logos_pendentes = 0
-    for lr in league_rows:
-        lraw = _parse_json_obj(lr["raw_json"])
-        if lraw.get("logo_256_file"):
-            league_logos_pendentes += 1
-        if lraw.get("logo_banner_file"):
-            league_logos_pendentes += 1
-    logos_pendentes = int(club_logos_pendentes) + league_logos_pendentes
-    kits_pendentes = conn.execute(
-        "SELECT COUNT(*) AS total FROM team_kits WHERE image_path IS NOT NULL"
-    ).fetchone()["total"]
+    # 6. Imagens personalizadas pendentes de exportação (.dds / .rx3)
+    gfx_ops: list[dict[str, Any]] = []
+    if project_id is not None or assets_root is not None:
+        pid_use = project_id or "default"
+        gfx_ops = collect_pending_gfx_ops(conn, pid_use, assets_root=assets_root)
+
+    if gfx_ops:
+        logos_pendentes = sum(1 for op in gfx_ops if op["kind"] in ("club_logo", "league_logo"))
+        kits_pendentes = sum(1 for op in gfx_ops if op["kind"] == "kit")
+        rostos_pendentes = sum(1 for op in gfx_ops if op["kind"] == "player_face")
+        for op in gfx_ops:
+            preview_items.append(
+                {
+                    "tipo": op["preview_type"],
+                    "entidade": op["entity_label"],
+                    "detalhe": op["detail"],
+                }
+            )
+    elif project_id is None and assets_root is None:
+        # Fallback para chamadas diretas de prévia sem contexto de pasta de assets
+        club_logos_pendentes = conn.execute(
+            "SELECT COUNT(*) AS total FROM team_assets WHERE logo_path IS NOT NULL"
+        ).fetchone()["total"]
+        league_logos_pendentes = 0
+        for lr in league_rows:
+            lraw = _parse_json_obj(lr["raw_json"])
+            if lraw.get("logo_256_file"):
+                league_logos_pendentes += 1
+            if lraw.get("logo_banner_file"):
+                league_logos_pendentes += 1
+        logos_pendentes = int(club_logos_pendentes) + league_logos_pendentes
+        kits_pendentes = int(
+            conn.execute(
+                "SELECT COUNT(*) AS total FROM team_kits WHERE image_path IS NOT NULL"
+            ).fetchone()["total"]
+        )
+        rostos_pendentes = int(
+            conn.execute(
+                "SELECT COUNT(*) AS total FROM players WHERE raw_json LIKE '%face_file%'"
+            ).fetchone()["total"]
+        )
+    else:
+        logos_pendentes = 0
+        kits_pendentes = 0
+        rostos_pendentes = 0
+
+    graficos_pendentes = len(gfx_ops)
+    game_dir = _resolve_game_dir(conn, meta)
+    can_apply = bool(
+        validation.get("ok")
+        and (edits or gfx_ops)
+        and (not edits or (source_exists and meta_exists))
+        and (not gfx_ops or game_dir is not None)
+    )
 
     resumo = {
         "jogadores_editados": len(edited_players) + custom_updated_count,
@@ -822,7 +893,9 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
         "vinculos_alterados": links_added + links_updated + len(removed_pairs),
         "logos_pendentes": int(logos_pendentes),
         "kits_pendentes": int(kits_pendentes),
-        "total_operacoes": len(edits),
+        "rostos_pendentes": int(rostos_pendentes),
+        "graficos_pendentes": int(graficos_pendentes),
+        "total_operacoes": len(edits) + len(gfx_ops),
     }
 
     return {
@@ -830,6 +903,7 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
         "source_meta_xml": str(source_meta),
         "source_exists": source_exists,
         "meta_exists": meta_exists,
+        "game_dir_exists": game_dir is not None,
         "sha256_alterado": sha256_changed,
         "last_patch_at": last_patch_at,
         "last_backup_path": meta.get("last_backup_path"),
@@ -838,11 +912,11 @@ def build_patch_plan(conn: sqlite3.Connection) -> dict[str, Any]:
         "arquivos_bh": bh_files,
         "validacao": validation,
         "resumo": resumo,
-        "itens": preview_items[:120],
-        "pode_aplicar": bool(
-            validation.get("ok") and source_exists and meta_exists and len(edits) > 0
-        ),
+        "itens": preview_items[:150],
+        "pode_aplicar": can_apply,
         "edits": edits,
+        "gfx_ops": gfx_ops,
+        "game_dir": str(game_dir) if game_dir else None,
     }
 
 
@@ -917,49 +991,85 @@ def _mark_exported_clean(conn: sqlite3.Connection, new_sha256: str | None, backu
         )
 
 
+def _clear_project_gfx_cache(project_id: str, assets_root: Path | None = None) -> None:
+    if not assets_root and not SAFE_PROJECT_ID.match(project_id):
+        return
+    base = assets_root or (PROJECTS_DIR / f"{project_id}_assets")
+    cache_dir = base / "_game_cache"
+    if cache_dir.is_dir():
+        shutil.rmtree(cache_dir, ignore_errors=True)
+    invalidate_game_index_cache()
+
+
 def export_patch_copy(
     conn: sqlite3.Connection,
     project_id: str,
     exports_root: Path,
+    assets_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Gera uma cópia patcheada de `fifa_ng_db.db` em pasta separada sem alterar o jogo."""
-    plan = build_patch_plan(conn)
+    """Gera uma cópia patcheada de `fifa_ng_db.db` e gráficos (.dds/.rx3) sem alterar o jogo."""
+    plan = build_patch_plan(conn, project_id=project_id, assets_root=assets_root)
     if not plan["validacao"]["ok"]:
         raise PatcherError(
             "O projeto possui erros críticos de validação. Corrija-os antes de exportar (F5)."
         )
-    if not plan["source_exists"] or not plan["meta_exists"]:
+    if plan["edits"] and (not plan["source_exists"] or not plan["meta_exists"]):
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
-    if not plan["edits"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas ou clubes para exportar.")
+    if not plan["edits"] and not plan["gfx_ops"]:
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes ou gráficos para exportar.")
+
+    try:
+        rendered_gfx = render_gfx_files(conn, plan["gfx_ops"])
+    except GfxExportError as exc:
+        raise PatcherError(f"Erro ao converter imagens personalizadas: {exc}") from exc
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = (exports_root / f"{project_id}_{ts}").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     out_db = out_dir / Path(plan["source_db_path"]).name
 
-    try:
-        bytes_written = apply_batch(
-            plan["source_db_path"],
-            plan["source_meta_xml"],
-            plan["edits"],
-            out_db,
-        )
-        # Verificação rápida de leitura de volta
-        check = read_table(out_db, plan["source_meta_xml"], "players")
-        verified_players = len(check.get("rows", []))
-    except T3DBError as exc:
-        raise PatcherError(f"Falha ao gerar arquivo t3db: {exc}", status_code=500) from exc
+    if plan["edits"]:
+        try:
+            bytes_written = apply_batch(
+                plan["source_db_path"],
+                plan["source_meta_xml"],
+                plan["edits"],
+                out_db,
+            )
+            check = read_table(out_db, plan["source_meta_xml"], "players")
+            verified_players = len(check.get("rows", []))
+        except T3DBError as exc:
+            raise PatcherError(f"Falha ao gerar arquivo t3db: {exc}", status_code=500) from exc
+    elif plan["source_exists"]:
+        shutil.copy2(plan["source_db_path"], out_db)
+        bytes_written = out_db.stat().st_size
+        verified_players = int(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0])
+    else:
+        bytes_written = 0
+        verified_players = int(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0])
 
+    for vpath, blob in rendered_gfx:
+        target = (out_dir / vpath.strip().lstrip("/\\")).resolve()
+        if not target.is_relative_to(out_dir):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blob)
+
+    total_ops = len(plan["edits"]) + len(plan["gfx_ops"])
     conn.execute(
         """
         INSERT INTO audit_log (action, entity_type, message, details_json)
         VALUES ('exportacao_patch', 'project', ?, ?)
         """,
         (
-            f"Cópia patcheada exportada ({len(plan['edits'])} operação(ões), {bytes_written} bytes).",
+            f"Cópia patcheada exportada ({total_ops} operação(ões), {len(rendered_gfx)} arquivo(s) gráfico(s)).",
             json.dumps(
-                {"arquivo": str(out_db), "operacoes": len(plan["edits"]), "jogadores_lidos": verified_players},
+                {
+                    "arquivo": str(out_db if out_db.is_file() else out_dir),
+                    "operacoes": total_ops,
+                    "graficos": len(rendered_gfx),
+                    "jogadores_lidos": verified_players,
+                },
                 ensure_ascii=False,
             ),
         ),
@@ -968,11 +1078,12 @@ def export_patch_copy(
 
     return {
         "exportado": True,
-        "arquivo": str(out_db),
+        "arquivo": str(out_db if out_db.is_file() else out_dir),
         "bytes": bytes_written,
-        "operacoes": len(plan["edits"]),
+        "operacoes": total_ops,
+        "graficos_exportados": len(rendered_gfx),
         "jogadores_verificados": verified_players,
-        "sha256": sha256_file(out_db),
+        "sha256": sha256_file(out_db) if out_db.is_file() else "",
     }
 
 
@@ -982,20 +1093,48 @@ def apply_patch_to_game(
     backup_root: Path,
     clean_squads: bool = True,
     label: str = "Backup automático pré-patch",
+    assets_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Aplica o patch diretamente no `fifa_ng_db.db` com backup, verificação e limpeza de squads."""
-    plan = build_patch_plan(conn)
+    """Aplica banco e imagens personalizadas (.dds/.rx3/.bh) no FIFA 14 com backup e rollback."""
+    plan = build_patch_plan(conn, project_id=project_id, assets_root=assets_root)
     if not plan["validacao"]["ok"]:
         raise PatcherError(
             "O projeto possui erros críticos de validação. Corrija-os antes de aplicar o patch (F5)."
         )
-    if not plan["source_exists"] or not plan["meta_exists"]:
+    if plan["edits"] and (not plan["source_exists"] or not plan["meta_exists"]):
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
-    if not plan["edits"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas ou clubes para aplicar.")
+    if not plan["edits"] and not plan["gfx_ops"]:
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes ou gráficos para aplicar.")
 
     source_db = Path(plan["source_db_path"])
     source_meta = Path(plan["source_meta_xml"])
+
+    game_dir: Path | None = Path(plan["game_dir"]) if plan.get("game_dir") else None
+    if plan["gfx_ops"] and (game_dir is None or not game_dir.is_dir()):
+        raise PatcherError(
+            "Pasta 'Game' do FIFA 14 não encontrada para gravar escudos, kits, logos e rostos."
+        )
+
+    rendered_gfx: list[tuple[str, bytes]] = []
+    bh_patches: list[tuple[Path, bytes]] = []
+    if plan["gfx_ops"] and game_dir is not None:
+        try:
+            rendered_gfx = render_gfx_files(conn, plan["gfx_ops"])
+        except GfxExportError as exc:
+            raise PatcherError(f"Erro ao converter imagens para DDS/RX3: {exc}") from exc
+
+        written_vpaths = [vp for vp, _ in rendered_gfx]
+        for bh_path in _scan_bh_files(game_dir):
+            try:
+                orig_bh = bh_path.read_bytes()
+            except OSError:
+                continue
+            new_bh, removed = strip_conflicting_bh_entries(orig_bh, written_vpaths)
+            if removed > 0:
+                bh_patches.append((bh_path, new_bh))
+
+    if not source_db.is_file():
+        raise PatcherError("Arquivo original fifa_ng_db.db não encontrado neste PC para backup.")
 
     try:
         backup = create_backup(
@@ -1003,25 +1142,42 @@ def apply_patch_to_game(
             backup_root=backup_root,
             project_id=project_id,
             label=label,
-            meta_xml=source_meta,
+            meta_xml=source_meta if source_meta.is_file() else None,
         )
     except SafetyError as exc:
         raise PatcherError(str(exc), status_code=500) from exc
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        staged_db = Path(tmp_dir) / source_db.name
-        try:
-            bytes_written = apply_batch(source_db, source_meta, plan["edits"], staged_db)
-            check = read_table(staged_db, source_meta, "players")
-            verified_players = len(check.get("rows", []))
-        except T3DBError as exc:
-            raise PatcherError(
-                f"Falha ao serializar patch via t3db. O jogo original NÃO foi alterado. ({exc})",
-                status_code=500,
-            ) from exc
+    bytes_written = 0
+    if plan["edits"]:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            staged_db = Path(tmp_dir) / source_db.name
+            try:
+                bytes_written = apply_batch(source_db, source_meta, plan["edits"], staged_db)
+                check = read_table(staged_db, source_meta, "players")
+                verified_players = len(check.get("rows", []))
+            except T3DBError as exc:
+                raise PatcherError(
+                    f"Falha ao serializar patch via t3db. O jogo original NÃO foi alterado. ({exc})",
+                    status_code=500,
+                ) from exc
 
+            try:
+                atomic_replace_file(staged_db, source_db)
+            except SafetyError as exc:
+                raise PatcherError(str(exc), status_code=500) from exc
+    else:
+        bytes_written = source_db.stat().st_size
+        verified_players = int(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0])
+
+    gfx_stats = {"files_written": 0, "bh_updated": 0}
+    if rendered_gfx and game_dir is not None:
         try:
-            atomic_replace_file(staged_db, source_db)
+            gfx_stats = apply_gfx_with_backup(
+                game_dir=game_dir,
+                rendered_files=rendered_gfx,
+                bh_patches=bh_patches,
+                backup_dir=Path(backup["backup_dir"]),
+            )
         except SafetyError as exc:
             raise PatcherError(str(exc), status_code=500) from exc
 
@@ -1032,19 +1188,25 @@ def apply_patch_to_game(
 
     new_hash = sha256_file(source_db)
     _mark_exported_clean(conn, new_hash, backup["backup_dir"])
+    mark_gfx_exported(conn, plan["gfx_ops"])
+    _clear_project_gfx_cache(project_id, assets_root=assets_root)
+
+    total_ops = len(plan["edits"]) + len(plan["gfx_ops"])
     conn.execute(
         """
         INSERT INTO audit_log (action, entity_type, message, details_json)
         VALUES ('aplicacao_patch', 'project', ?, ?)
         """,
         (
-            f"Patch aplicado no jogo ({len(plan['edits'])} operação(ões), backup {backup['backup_id']}).",
+            f"Patch aplicado no jogo ({total_ops} operação(ões), {gfx_stats['files_written']} gráfico(s), backup {backup['backup_id']}).",
             json.dumps(
                 {
                     "backup_id": backup["backup_id"],
-                    "operacoes": len(plan["edits"]),
+                    "operacoes": total_ops,
                     "bytes": bytes_written,
                     "jogadores_verificados": verified_players,
+                    "graficos_aplicados": gfx_stats["files_written"],
+                    "bh_atualizados": gfx_stats["bh_updated"],
                     "squads_removidos": removed_squads,
                     "novo_sha256": new_hash,
                 },
@@ -1058,9 +1220,11 @@ def apply_patch_to_game(
         "aplicado": True,
         "backup_id": backup["backup_id"],
         "backup_dir": backup["backup_dir"],
-        "operacoes": len(plan["edits"]),
+        "operacoes": total_ops,
         "bytes": bytes_written,
         "jogadores_verificados": verified_players,
+        "graficos_aplicados": gfx_stats["files_written"],
+        "bh_atualizados": gfx_stats["bh_updated"],
         "squads_removidos": removed_squads,
         "arquivos_bh": plan["arquivos_bh"],
         "novo_sha256": new_hash,
