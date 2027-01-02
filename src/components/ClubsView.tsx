@@ -1097,7 +1097,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                     key={id}
                     type="button"
                     onClick={() => setDetailTab(id)}
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap border border-b-0 px-3 py-1 text-[12px] ${
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap border border-b-0 px-3 py-1 text-[12px] transition-colors duration-150 ${
                       active
                         ? 'relative -mb-px border-[#adb5bd] bg-[#f0f0f0] font-semibold text-[#003c74]'
                         : 'border-transparent text-[#333] hover:bg-[#dfe6ee]'
@@ -1118,6 +1118,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
 
           {/* Conteúdo das abas */}
           <div className="min-h-0 flex-1 overflow-auto bg-[#f0f0f0] p-3 text-[12px]">
+            <div key={detailTab} className="subtab-fade">
             {detailTab === 'geral' && (
               <div className="grid max-w-[1160px] grid-cols-1 gap-3 lg:grid-cols-[270px_370px_1fr]">
                 {/* Coluna 1: Logos (256 / 128 / 64 / 32) + Nomes */}
@@ -2241,6 +2242,7 @@ export function ClubsView({ projectId, initialLeagueId = null, onNotify }: Clubs
                   </div>
                 </div>
               )}
+            </div>
           </div>
         </>
       )}

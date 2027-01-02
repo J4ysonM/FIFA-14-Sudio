@@ -11,13 +11,16 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import {
   api,
   ApiError,
   type CrashAnalysisResult,
+  type CrashAutoFixResult,
   type CrashCategory,
+  type CrashDiagnostic,
   type CrashSeverity,
   type DetectedCrashLog,
 } from '../services/api';
@@ -27,6 +30,7 @@ interface CrashLogAnalyzerProps {
   compact?: boolean;
   autoScanKey?: number;
   onNotify: (kind: 'success' | 'error', message: string) => void;
+  onFixed?: () => void;
 }
 
 const ORIGIN_LABELS: Record<DetectedCrashLog['origem'], string> = {
@@ -119,10 +123,15 @@ export function CrashLogAnalyzer({
   compact = false,
   autoScanKey = 0,
   onNotify,
+  onFixed,
 }: CrashLogAnalyzerProps) {
   const [result, setResult] = useState<CrashAnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [fixing, setFixing] = useState(false);
+  const [fixingCode, setFixingCode] = useState<string | null>(null);
+  const [confirmFixAll, setConfirmFixAll] = useState(false);
+  const [lastFix, setLastFix] = useState<CrashAutoFixResult | null>(null);
   const [activeLogPath, setActiveLogPath] = useState<string | null>(null);
   const [showPaste, setShowPaste] = useState(false);
   const [pastedText, setPastedText] = useState('');
@@ -244,8 +253,42 @@ export function CrashLogAnalyzer({
     return counts;
   }, [result]);
 
+  const handleAutoFix = async (codigos?: string[]) => {
+    setConfirmFixAll(false);
+    setFixing(true);
+    setFixingCode(codigos && codigos.length === 1 ? codigos[0] : 'all');
+    try {
+      const res = await api.autoFixCrashIssues(projectId, codigos);
+      setResult(res.analise);
+      setLastFix(res);
+      setCategoryFilter('todos');
+      if (res.total_alteracoes > 0) {
+        onNotify(
+          'success',
+          `${res.total_alteracoes} alteração(ões) aplicada(s). Você pode reverter em Desfazer / Histórico.`,
+        );
+        onFixed?.();
+      } else {
+        onNotify('success', 'Nenhuma alteração automática pendente encontrada.');
+      }
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof ApiError ? err.message : 'Erro ao aplicar correções automáticas.',
+      );
+    } finally {
+      setFixing(false);
+      setFixingCode(null);
+    }
+  };
+
+  const fixableDiagnostics = useMemo<CrashDiagnostic[]>(
+    () => (result?.diagnosticos ?? []).filter((d) => Boolean(d.corrigivel)),
+    [result],
+  );
+
   const riskMeta = result ? RISK_META[result.resumo.risco_geral] : null;
-  const busy = loading || analyzing;
+  const busy = loading || analyzing || fixing;
 
   return (
     <div className="border border-[#7a8694] bg-[#f5f6f7] shadow-sm">
@@ -256,18 +299,61 @@ export function CrashLogAnalyzer({
             Analisador de Logs de Crash & Modo Carreira
           </h3>
         </div>
-        <button
-          type="button"
-          onClick={() => void runScan(false)}
-          disabled={busy}
-          className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-          {loading ? 'Escaneando...' : 'Escanear logs e Modo Carreira'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {fixableDiagnostics.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setConfirmFixAll(true)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 border border-[#15803d] bg-[#16a34a] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#15803d] disabled:opacity-50"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              {fixing && fixingCode === 'all'
+                ? 'Corrigindo...'
+                : `Corrigir automaticamente (${fixableDiagnostics.length})`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void runScan(false)}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 border border-[#005a9e] bg-[#0078d7] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#0063b1] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            {loading ? 'Escaneando...' : 'Escanear logs e Modo Carreira'}
+          </button>
+        </div>
       </div>
 
       <div className={`${compact ? 'space-y-3 p-3' : 'space-y-4 p-4'} bg-white`}>
+        {/* Resultado da última correção automática */}
+        {lastFix && lastFix.total_alteracoes > 0 && (
+          <div className="border border-[#16a34a] bg-[#f0fdf4] px-3 py-2 text-[12px] text-[#166534]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                Correção automática concluída ({lastFix.total_alteracoes} alteração(ões))
+              </strong>
+              <button
+                type="button"
+                onClick={() => setLastFix(null)}
+                className="border border-[#86efac] bg-white px-2 py-0.5 text-[11px] text-[#166534] hover:bg-[#dcfce7]"
+              >
+                Fechar aviso
+              </button>
+            </div>
+            <ul className="mt-1 space-y-0.5 text-[11px]">
+              {lastFix.resumo_acoes.map((item, idx) => (
+                <li key={idx}>• {item}</li>
+              ))}
+            </ul>
+            <p className="mt-1 text-[11px] text-[#14532d]">
+              As correções já foram gravadas no projeto e podem ser revertidas em{' '}
+              <strong>Desfazer / Histórico</strong>. Aplique o patch novamente para enviá-las ao FIFA 14.
+            </p>
+          </div>
+        )}
+
         {/* Barra de risco */}
         {result && riskMeta ? (
           <div
@@ -288,6 +374,7 @@ export function CrashLogAnalyzer({
             <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium">
               <span>Críticos/Altos: {result.resumo.criticos}</span>
               <span>Avisos: {result.resumo.avisos}</span>
+              <span>Corrigíveis: {fixableDiagnostics.length}</span>
               <span>Checagens OK: {result.resumo.checagens_ok}</span>
               <span>Logs encontrados: {result.resumo.arquivos_log_encontrados}</span>
               <span>Squads em cache: {result.resumo.squads_em_cache}</span>
@@ -547,15 +634,29 @@ export function CrashLogAnalyzer({
                         </ul>
                       )}
 
-                      <div className="mt-2 flex items-start gap-1.5 border-t border-[#e2e6ea] pt-1.5 text-[11px] text-[#1a1f26]">
-                        {diag.severidade === 'info' ? (
-                          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0078d7]" />
-                        ) : (
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#16a34a]" />
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e6ea] pt-1.5 text-[11px] text-[#1a1f26]">
+                        <div className="flex items-start gap-1.5">
+                          {diag.severidade === 'info' ? (
+                            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0078d7]" />
+                          ) : (
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#16a34a]" />
+                          )}
+                          <span>
+                            <strong>Como corrigir:</strong> {diag.solucao}
+                          </span>
+                        </div>
+                        {diag.corrigivel && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleAutoFix([diag.codigo])}
+                            title={diag.acao_correcao || 'Aplicar correção automática'}
+                            className="inline-flex shrink-0 items-center gap-1 border border-[#15803d] bg-[#f0fdf4] px-2.5 py-0.5 text-[11px] font-medium text-[#166534] hover:bg-[#dcfce7] disabled:opacity-50"
+                          >
+                            <Wrench className="h-3 w-3" />
+                            {fixing && fixingCode === diag.codigo ? 'Corrigindo...' : 'Corrigir'}
+                          </button>
                         )}
-                        <span>
-                          <strong>Como corrigir:</strong> {diag.solucao}
-                        </span>
                       </div>
                     </div>
                   );
@@ -621,6 +722,58 @@ export function CrashLogAnalyzer({
           </fieldset>
         )}
       </div>
+
+      {/* Modal de confirmação para correção automática */}
+      {confirmFixAll && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar correção automática"
+        >
+          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+            <div className="border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
+              Confirmar correção automática do Modo Carreira
+            </div>
+            <div className="space-y-2 p-4 text-[12px] leading-relaxed text-[#222]">
+              <p>
+                Serão aplicadas <strong>{fixableDiagnostics.length} correção(ões) segura(s)</strong>{' '}
+                no banco do projeto:
+              </p>
+              <ul className="space-y-1 border border-[#d0d5db] bg-white px-3 py-2 text-[11px]">
+                {fixableDiagnostics.map((d) => (
+                  <li key={d.codigo}>
+                    • <strong>{d.acao_correcao || d.titulo}</strong>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-[#495057]">
+                Todas as alterações são salvas no histórico e podem ser revertidas com{' '}
+                <strong>Desfazer (Ctrl+Z)</strong>. Depois, reaplique o patch na aba Patch para
+                enviar as correções ao FIFA 14.
+              </p>
+              <div className="flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setConfirmFixAll(false)}
+                  className="border border-[#adadad] bg-[#e1e1e1] px-4 py-1 text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={fixing}
+                  onClick={() => void handleAutoFix()}
+                  className="inline-flex items-center gap-1.5 border border-[#15803d] bg-[#16a34a] px-4 py-1 font-medium text-white hover:bg-[#15803d] disabled:opacity-50"
+                >
+                  <Wrench className="h-3.5 w-3.5" />
+                  Corrigir agora
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

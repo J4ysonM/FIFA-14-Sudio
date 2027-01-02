@@ -123,6 +123,12 @@ export function ValidationView({ projectId, autoRunKey = 0, onNotify }: Validati
         projectId={projectId}
         autoScanKey={autoRunKey + scanKey}
         onNotify={onNotify}
+        onFixed={() => {
+          void api
+            .validateProject(projectId)
+            .then((res) => setReport(res))
+            .catch(() => {});
+        }}
       />
     </div>
   );

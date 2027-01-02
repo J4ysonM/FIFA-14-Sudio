@@ -363,7 +363,7 @@ export function PlayerCm14Editor({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setInnerTab(id)}
-                className={`inline-flex items-center gap-1.5 border border-b-0 px-3 py-1 text-[12px] ${
+                className={`inline-flex items-center gap-1.5 border border-b-0 px-3 py-1 text-[12px] transition-colors duration-150 ${
                   active
                     ? 'relative -mb-px border-[#adb5bd] bg-[#f0f0f0] font-semibold text-[#003c74]'
                     : 'border-transparent text-[#333] hover:bg-[#dfe6ee]'
@@ -396,6 +396,7 @@ export function PlayerCm14Editor({
 
       {/* Conteúdo */}
       <div className="min-h-0 flex-1 overflow-auto p-3 text-[12px]">
+        <div key={innerTab} className="subtab-fade">
         {innerTab === 'info' && (
           <div className="grid max-w-[1120px] grid-cols-1 gap-3 lg:grid-cols-[370px_330px_1fr]">
             {/* Coluna 1: Cartão de Identidade, Corpo, Visual */}
@@ -1217,6 +1218,7 @@ export function PlayerCm14Editor({
             </fieldset>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

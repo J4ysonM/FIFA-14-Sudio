@@ -301,6 +301,34 @@ def _apply_undo_snapshot(conn: sqlite3.Connection, action: str, snap: dict[str, 
             _insert_row_dict(conn, "team_kits", before, or_replace=True)
         return
 
+    if action == "crash_autofix":
+        # Restaura exatamente o estado anterior em ordem inversa
+        for op in reversed(snap.get("ops", [])):
+            op_kind = op.get("op")
+            table = op.get("table")
+            if table not in ("players", "teamplayerlinks", "teams", "leagues"):
+                continue
+            row = op.get("row")
+            if not isinstance(row, dict):
+                continue
+            if op_kind == "restore_deleted":
+                _insert_row_dict(conn, table, row, or_replace=False)
+            elif op_kind == "restore_updated":
+                pk_col = op.get("pk_col")
+                pk_val = op.get("pk_val")
+                allowed = _table_columns(conn, table)
+                if pk_col not in allowed:
+                    continue
+                fields = [k for k in row.keys() if k in allowed and k != pk_col]
+                if not fields:
+                    continue
+                set_sql = ", ".join(f"{col} = ?" for col in fields)
+                conn.execute(
+                    f"UPDATE {table} SET {set_sql} WHERE {pk_col} = ?",
+                    [row[c] for c in fields] + [pk_val],
+                )
+        return
+
     raise HistoryServiceError("action", f"Ação '{action}' não suporta desfazer automático.")
 
 

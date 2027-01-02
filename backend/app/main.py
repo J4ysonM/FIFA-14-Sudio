@@ -12,12 +12,16 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.clubs import router as clubs_router
+from backend.app.api.compdata import router as compdata_router
 from backend.app.api.history import router as history_router
 from backend.app.api.imports import router as imports_router
+from backend.app.api.lang import router as lang_router
+from backend.app.api.modpack import router as modpack_router
 from backend.app.api.patcher import router as patcher_router
 from backend.app.api.players import router as players_router
 from backend.app.api.system import router as system_router
 from backend.app.api.transfers import router as transfers_router
+from backend.app.api.world import router as world_router
 
 APP_VERSION = "0.1.0"
 
@@ -88,6 +92,10 @@ app.include_router(imports_router)
 app.include_router(clubs_router)
 app.include_router(patcher_router)
 app.include_router(transfers_router)
+app.include_router(lang_router)
+app.include_router(world_router)
+app.include_router(compdata_router)
+app.include_router(modpack_router)
 app.include_router(history_router)
 app.include_router(system_router)
 

@@ -14,9 +14,17 @@ from pydantic import BaseModel, Field
 
 from backend.app.api.players import PROJECT_ROOT, get_project_db
 from backend.app.core.safety import SafetyError, list_backups, restore_backup
+from backend.app.services.bh_regenerator import (
+    BhRegeneratorError,
+    list_bh_backups,
+    regenerate_bh_files,
+    restore_bh_backup,
+    scan_bh_status,
+)
 from backend.app.services.crash_analyzer import (
     MAX_LOG_READ_BYTES,
     analyze_crash_and_career,
+    apply_career_auto_fixes,
     discover_crash_logs,
 )
 from backend.app.services.patcher import (
@@ -44,6 +52,18 @@ class AnalyzeCrashRequest(BaseModel):
     caminho_log: str | None = Field(default=None, max_length=1024)
 
 
+class AutoFixCrashRequest(BaseModel):
+    codigos: list[str] | None = Field(default=None, max_length=32)
+
+
+class RegenerateBhRequest(BaseModel):
+    ignore_db: bool = True
+    remove_conflicts: bool = True
+    remove_corrupt: bool = True
+    remove_duplicates: bool = True
+    rebuild_from_big: bool = False
+
+
 @router.get("/preview")
 def api_patch_preview(
     project_id: str,
@@ -54,6 +74,7 @@ def api_patch_preview(
         # Não expõe arrays brutos internos na resposta da prévia
         plan.pop("edits", None)
         plan.pop("gfx_ops", None)
+        plan.pop("lang_batches", None)
         return plan
     except PatcherError as exc:
         return JSONResponse(  # type: ignore[return-value]
@@ -237,3 +258,82 @@ async def api_analyze_crash_upload(
         log_origin="upload",
         studio_data_dir=_BASE_DATA,
     )
+
+
+@router.post("/crash-autofix")
+def api_crash_autofix(
+    project_id: str,
+    body: AutoFixCrashRequest | None = None,
+    conn: sqlite3.Connection = Depends(get_project_db),
+) -> dict[str, Any]:
+    """Aplica correções automáticas seguras e reversíveis no banco do projeto."""
+    codigos = body.codigos if body is not None else None
+    return apply_career_auto_fixes(
+        conn,
+        codes=codigos,
+        studio_data_dir=_BASE_DATA,
+    )
+
+
+@router.get("/bh/scan")
+def api_bh_scan(
+    project_id: str,
+    ignore_db: bool = True,
+    conn: sqlite3.Connection = Depends(get_project_db),
+) -> dict[str, Any]:
+    """Inspeciona arquivos `.bh`/`.big` e conflitos com arquivos soltos em `data/`."""
+    return scan_bh_status(conn, ignore_db=ignore_db)
+
+
+@router.post("/bh/regenerate")
+def api_bh_regenerate(
+    project_id: str,
+    body: RegenerateBhRequest | None = None,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    """Regenera os arquivos `.bh` do FIFA 14 com backup SHA-256 e troca atômica."""
+    req = body or RegenerateBhRequest()
+    try:
+        return regenerate_bh_files(
+            conn,
+            project_id=project_id,
+            backup_root=BACKUPS_DIR,
+            ignore_db=req.ignore_db,
+            remove_conflicts=req.remove_conflicts,
+            remove_corrupt=req.remove_corrupt,
+            remove_duplicates=req.remove_duplicates,
+            rebuild_from_big=req.rebuild_from_big,
+        )
+    except BhRegeneratorError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": [{"campo": "bh", "mensagem": exc.mensagem}]},
+        )
+
+
+@router.get("/bh/backups")
+def api_bh_list_backups(project_id: str) -> list[dict[str, Any]]:
+    """Lista backups específicos criados pelo Regenerador de `.bh`."""
+    return list_bh_backups(BACKUPS_DIR, project_id)
+
+
+@router.post("/bh/backups/{backup_id}/restore")
+def api_bh_restore_backup(
+    project_id: str,
+    backup_id: str,
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    """Restaura um backup de `.bh` verificando a integridade por SHA-256."""
+    try:
+        return restore_bh_backup(
+            conn,
+            project_id=project_id,
+            backup_root=BACKUPS_DIR,
+            backup_id=backup_id,
+        )
+    except BhRegeneratorError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": [{"campo": "bh_backup", "mensagem": exc.mensagem}]},
+        )
+

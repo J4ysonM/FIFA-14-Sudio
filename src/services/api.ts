@@ -89,6 +89,8 @@ export interface CrashDiagnostic {
   detalhe: string;
   solucao: string;
   evidencias: string[];
+  corrigivel?: boolean;
+  acao_correcao?: string | null;
 }
 
 export interface CrashCitedId {
@@ -112,6 +114,7 @@ export interface CrashAnalysisResult {
     total_diagnosticos: number;
     criticos: number;
     avisos: number;
+    corrigiveis?: number;
     checagens_ok: number;
     arquivos_log_encontrados: number;
     squads_em_cache: number;
@@ -127,6 +130,128 @@ export interface CrashAnalysisResult {
     codigos_erro: string[];
     modulos: string[];
   } | null;
+}
+
+export interface CrashAutoFixResult {
+  corrigidos: Record<string, number>;
+  ignorados: string[];
+  total_alteracoes: number;
+  resumo_acoes: string[];
+  undo_id: number | null;
+  analise: CrashAnalysisResult;
+}
+
+export interface LangFileInfo {
+  nome: string;
+  codigo: string;
+  label: string;
+  caminho: string;
+  meta_xml: string | null;
+  tamanho_bytes: number;
+  pendentes: number;
+}
+
+export interface LangStringItem {
+  hashid: number;
+  stringid: string;
+  original_text: string;
+  current_text: string;
+  project_name: string | null;
+  entity_type: 'club' | 'league' | 'stadium' | 'custom';
+  entity_id: number | null;
+  modificado: boolean;
+}
+
+export interface LangStringsPage {
+  arquivo: LangFileInfo;
+  colunas: { hash: string; stringid: string; text: string };
+  contadores: {
+    todos: number;
+    club: number;
+    league: number;
+    stadium: number;
+    custom: number;
+    modificados: number;
+  };
+  total_filtrado: number;
+  page: number;
+  page_size: number;
+  itens: LangStringItem[];
+}
+
+export interface LangSyncResult {
+  arquivo: string;
+  sincronizados: number;
+  ignorados_sem_chave: number;
+  itens: Array<{
+    stringid: string;
+    de: string;
+    para: string;
+    entity_type: string;
+    entity_id: number;
+  }>;
+}
+
+export interface WorldSummary {
+  stadiums: number;
+  managers: number;
+  formations: number;
+  nations: Array<{ nationid: number; nationname: string }>;
+  teams: Array<{ teamid: number; teamname: string; homestadium: number | null }>;
+}
+
+export interface StadiumItem {
+  stadiumid: number;
+  name: string;
+  capacity: number;
+  nationid: number | null;
+  nationname: string;
+  yearbuilt: number;
+  total_clubes: number;
+  is_custom: boolean;
+  is_modified: boolean;
+}
+
+export interface ManagerItem {
+  managerid: number;
+  firstname: string;
+  surname: string;
+  commonname: string;
+  nationality: number | null;
+  nationname: string;
+  teamid: number | null;
+  teamname: string;
+  headassetid: number;
+  suitcode: number;
+  skintypecode: number;
+  is_custom: boolean;
+  is_modified: boolean;
+}
+
+export interface FormationPosition {
+  slot: number;
+  position: number;
+  x: number;
+  y: number;
+}
+
+export interface FormationItem {
+  formationid: number;
+  formationname: string;
+  teamid: number | null;
+  teamname: string;
+  positions: FormationPosition[];
+  buildupspeed: number;
+  builduppassing: number;
+  chancecreationpassing: number;
+  chancecreationcrossing: number;
+  chancecreationshooting: number;
+  defencepressure: number;
+  defenceaggression: number;
+  defenceteamwidth: number;
+  defencedefenderline: number;
+  is_custom: boolean;
+  is_modified: boolean;
 }
 
 export interface CsvPreviewResult {
@@ -299,6 +424,33 @@ export const api = {
       { method: 'DELETE' },
     ),
 
+  batchImportMinifaces: (
+    projectId: string,
+    opts: {
+      zipFile?: File | null;
+      files?: File[];
+      overwrite?: boolean;
+      dryRun?: boolean;
+      matchHeadassetid?: boolean;
+    },
+  ) => {
+    const form = new FormData();
+    if (opts.zipFile) {
+      form.append('zip_file', opts.zipFile);
+    } else if (opts.files && opts.files.length > 0) {
+      for (const f of opts.files) {
+        form.append('files', f, f.name);
+      }
+    }
+    form.append('overwrite', String(opts.overwrite ?? true));
+    form.append('dry_run', String(opts.dryRun ?? false));
+    form.append('match_headassetid', String(opts.matchHeadassetid ?? true));
+    return request<MinifaceBatchResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/players/faces/batch-import`,
+      { method: 'POST', body: form },
+    );
+  },
+
   deletePlayer: (projectId: string, playerId: number) =>
     request<{ deleted: boolean; playerid: number }>(
       `/api/projects/${encodeURIComponent(projectId)}/players/${playerId}`,
@@ -339,6 +491,163 @@ export const api = {
       },
     );
   },
+
+  autoFixCrashIssues: (projectId: string, codigos?: string[]) =>
+    request<CrashAutoFixResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/crash-autofix`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(codigos ? { codigos } : {}),
+      },
+    ),
+
+  listLangFiles: (projectId: string) =>
+    request<LangFileInfo[]>(`/api/projects/${encodeURIComponent(projectId)}/lang/files`),
+
+  listLangStrings: (
+    projectId: string,
+    params: {
+      lang_db_path: string;
+      search?: string;
+      category?: string;
+      only_modified?: boolean;
+      page?: number;
+      page_size?: number;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('lang_db_path', params.lang_db_path);
+    if (params.search) qs.set('search', params.search);
+    if (params.category) qs.set('category', params.category);
+    if (params.only_modified) qs.set('only_modified', 'true');
+    if (params.page) qs.set('page', String(params.page));
+    if (params.page_size) qs.set('page_size', String(params.page_size));
+    return request<LangStringsPage>(
+      `/api/projects/${encodeURIComponent(projectId)}/lang/strings?${qs.toString()}`,
+    );
+  },
+
+  saveLangString: (
+    projectId: string,
+    payload: {
+      lang_db_path: string;
+      hashid: number;
+      new_text: string;
+      stringid?: string;
+      original_text?: string;
+    },
+  ) =>
+    request<{ salvo?: boolean; removido?: boolean; hashid: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/lang/strings`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteLangString: (projectId: string, hashid: number, langDbPath: string) =>
+    request<{ removido: boolean; hashid: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/lang/strings/${hashid}?lang_db_path=${encodeURIComponent(langDbPath)}`,
+      { method: 'DELETE' },
+    ),
+
+  syncLangStrings: (projectId: string, payload: { lang_db_path: string; apenas_modificados: boolean }) =>
+    request<LangSyncResult>(`/api/projects/${encodeURIComponent(projectId)}/lang/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getWorldSummary: (projectId: string) =>
+    request<WorldSummary>(`/api/projects/${encodeURIComponent(projectId)}/world/summary`),
+
+  syncWorldFromGame: (projectId: string, force = false) =>
+    request<{ ok: boolean; stadiums: number; managers: number; formations: number; avisos?: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/sync?force=${force ? 'true' : 'false'}`,
+      { method: 'POST' },
+    ),
+
+  listStadiums: (projectId: string, search = '') =>
+    request<StadiumItem[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/stadiums?search=${encodeURIComponent(search)}`,
+    ),
+
+  createStadium: (projectId: string, payload: Partial<StadiumItem> & { name: string }) =>
+    request<StadiumItem>(`/api/projects/${encodeURIComponent(projectId)}/world/stadiums`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateStadium: (projectId: string, stadiumid: number, payload: Partial<StadiumItem> & { name: string }) =>
+    request<StadiumItem>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/stadiums/${stadiumid}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  assignStadiumToClub: (projectId: string, stadiumid: number, teamid: number) =>
+    request<{ stadiumid: number; teamid: number; teamname: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/stadiums/${stadiumid}/assign-club`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teamid }),
+      },
+    ),
+
+  listManagers: (projectId: string, search = '') =>
+    request<ManagerItem[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/managers?search=${encodeURIComponent(search)}`,
+    ),
+
+  createManager: (projectId: string, payload: Partial<ManagerItem>) =>
+    request<ManagerItem>(`/api/projects/${encodeURIComponent(projectId)}/world/managers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateManager: (projectId: string, managerid: number, payload: Partial<ManagerItem>) =>
+    request<ManagerItem>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/managers/${managerid}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listFormations: (projectId: string, search = '') =>
+    request<FormationItem[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/formations?search=${encodeURIComponent(search)}`,
+    ),
+
+  createFormation: (projectId: string, payload: Partial<FormationItem> & { formationname: string }) =>
+    request<FormationItem>(`/api/projects/${encodeURIComponent(projectId)}/world/formations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateFormation: (
+    projectId: string,
+    formationid: number,
+    payload: Partial<FormationItem> & { formationname: string },
+  ) =>
+    request<FormationItem>(
+      `/api/projects/${encodeURIComponent(projectId)}/world/formations/${formationid}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
 
   previewCsv: (projectId: string, file: File, mapping: Record<string, string>) => {
     const form = new FormData();
@@ -638,6 +947,174 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/patch/backups/${encodeURIComponent(backupId)}/restore`,
       { method: 'POST' },
     ),
+
+  scanBhFiles: (projectId: string, ignoreDb = true) =>
+    request<BhScanResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/bh/scan?ignore_db=${String(ignoreDb)}`,
+    ),
+
+  regenerateBhFiles: (
+    projectId: string,
+    payload: {
+      ignore_db: boolean;
+      remove_conflicts: boolean;
+      remove_corrupt: boolean;
+      remove_duplicates: boolean;
+      rebuild_from_big: boolean;
+    },
+  ) =>
+    request<BhRegenerateResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/bh/regenerate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  listBhBackups: (projectId: string) =>
+    request<BhBackupEntry[]>(`/api/projects/${encodeURIComponent(projectId)}/patch/bh/backups`),
+
+  restoreBhBackup: (projectId: string, backupId: string) =>
+    request<{ ok: boolean; backup_id: string; restaurados: number; removidos: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/patch/bh/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  listCompdataFiles: (projectId: string) =>
+    request<CompdataFileSummary[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/files`,
+    ),
+
+  syncCompdataFromGame: (projectId: string, force = false) =>
+    request<{ ok: boolean; importados: number; arquivos: CompdataFileSummary[]; mensagem: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/sync?force=${String(force)}`,
+      { method: 'POST' },
+    ),
+
+  getCompdataFile: (projectId: string, filename: string) =>
+    request<CompdataFileDetail>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/files/${encodeURIComponent(filename)}`,
+    ),
+
+  saveCompdataFile: (projectId: string, filename: string, content: string) =>
+    request<CompdataFileDetail>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/files/${encodeURIComponent(filename)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      },
+    ),
+
+  uploadCompdataFile: (projectId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<CompdataFileDetail>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/upload`,
+      { method: 'POST', body: form },
+    );
+  },
+
+  shiftCompdataSchedule: (projectId: string, payload: { day_delta: number; compobjid?: number | null }) =>
+    request<CompdataFileDetail & { rodadas_alteradas?: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/schedule/shift`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  validateCompdata: (projectId: string) =>
+    request<CompdataValidationResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/validate`,
+    ),
+
+  applyCompdata: (projectId: string) =>
+    request<{ ok: boolean; aplicados: number; backup_id: string | null; pasta_destino?: string; mensagem: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/apply`,
+      { method: 'POST' },
+    ),
+
+  listCompdataBackups: (projectId: string) =>
+    request<CompdataBackupEntry[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/backups`,
+    ),
+
+  restoreCompdataBackup: (projectId: string, backupId: string) =>
+    request<{ ok: boolean; backup_id: string; restaurados: number; removidos: number }>(
+      `/api/projects/${encodeURIComponent(projectId)}/compdata/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  exportModpack: async (
+    projectId: string,
+    payload: {
+      nome: string;
+      autor: string;
+      descricao: string;
+      incluir_jogadores: boolean;
+      incluir_clubes_ligas: boolean;
+      incluir_taticas: boolean;
+      incluir_idioma: boolean;
+      incluir_compdata: boolean;
+      incluir_graficos: boolean;
+    },
+  ): Promise<{ filename: string; blob: Blob }> => {
+    const res = await fetch(
+      `/api/projects/${encodeURIComponent(projectId)}/modpack/export`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (!res.ok) {
+      let msg = `Erro ${res.status} ao exportar pacote do mod.`;
+      try {
+        const body = await res.json();
+        const detail = body?.detail;
+        if (Array.isArray(detail) && detail[0]?.mensagem) msg = detail[0].mensagem;
+      } catch {
+        // fallback message
+      }
+      throw new ApiError(msg, res.status);
+    }
+    const filename = res.headers.get('X-Modpack-Filename') || 'meu_mod.fifa14mod.zip';
+    const blob = await res.blob();
+    return { filename, blob };
+  },
+
+  importModpack: (
+    projectId: string,
+    file: File,
+    opts: {
+      dry_run: boolean;
+      overwrite: boolean;
+      incluir_jogadores: boolean;
+      incluir_clubes_ligas: boolean;
+      incluir_taticas: boolean;
+      incluir_idioma: boolean;
+      incluir_compdata: boolean;
+      incluir_graficos: boolean;
+    },
+  ) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('dry_run', String(opts.dry_run));
+    form.append('overwrite', String(opts.overwrite));
+    form.append('incluir_jogadores', String(opts.incluir_jogadores));
+    form.append('incluir_clubes_ligas', String(opts.incluir_clubes_ligas));
+    form.append('incluir_taticas', String(opts.incluir_taticas));
+    form.append('incluir_idioma', String(opts.incluir_idioma));
+    form.append('incluir_compdata', String(opts.incluir_compdata));
+    form.append('incluir_graficos', String(opts.incluir_graficos));
+    return request<ModpackResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/modpack/import`,
+      { method: 'POST', body: form },
+    );
+  },
 
   addSquadMember: (
     projectId: string,
@@ -945,6 +1422,10 @@ export interface PatchPreview {
     kits_pendentes: number;
     rostos_pendentes?: number;
     graficos_pendentes?: number;
+    idioma_pendentes?: number;
+    estadios_modificados?: number;
+    treinadores_modificados?: number;
+    formacoes_modificadas?: number;
     total_operacoes: number;
   };
   itens: Array<{ tipo: string; entidade: string; detalhe: string }>;
@@ -960,6 +1441,7 @@ export interface PatchApplyResult {
   jogadores_verificados: number;
   graficos_aplicados?: number;
   bh_atualizados?: number;
+  idiomas_aplicados?: number;
   squads_removidos: string[];
   arquivos_bh: string[];
   novo_sha256: string;
@@ -971,6 +1453,7 @@ export interface PatchExportResult {
   bytes: number;
   operacoes: number;
   graficos_exportados?: number;
+  idiomas_exportados?: number;
   jogadores_verificados: number;
   sha256: string;
 }
@@ -994,6 +1477,7 @@ export interface BackupRestoreResult {
   sha256: string;
   squads_restaurados: string[];
   graficos_restaurados?: number;
+  idiomas_restaurados?: number;
 }
 
 export interface UndoEntry {
@@ -1092,3 +1576,190 @@ export interface SystemExitResult {
   in_desktop: boolean;
   mensagem?: string;
 }
+
+export interface MinifaceBatchItem {
+  arquivo: string;
+  playerid: number | null;
+  nome_jogador: string;
+  clube: string;
+  match_by: 'playerid' | 'headassetid' | null;
+  status:
+    | 'importado'
+    | 'substituido'
+    | 'ignorado_existente'
+    | 'sem_correspondencia'
+    | 'duplicado'
+    | 'invalido';
+  detalhe: string;
+  tamanho_bytes: number;
+}
+
+export interface MinifaceBatchResult {
+  dry_run: boolean;
+  resumo: {
+    total_arquivos: number;
+    combinados: number;
+    importados: number;
+    substituidos: number;
+    ignorados_existente: number;
+    sem_correspondencia: number;
+    invalidos: number;
+    duplicados_no_lote: number;
+  };
+  itens: MinifaceBatchItem[];
+  itens_truncados: boolean;
+}
+
+export interface BhScanItem {
+  nome: string;
+  rel_bh: string | null;
+  rel_big: string | null;
+  status:
+    | 'ok'
+    | 'precisa_regenerar'
+    | 'corrompido'
+    | 'cabecalho_divergente'
+    | 'sem_bh'
+    | 'muito_grande'
+    | 'erro_leitura';
+  magic: string | null;
+  endian: string | null;
+  shift_bits: number;
+  total_entradas: number;
+  conflitos_soltos: number;
+  corrompidas: number;
+  duplicadas: number;
+  tem_toc_big: boolean;
+  big_bytes: number;
+  bh_bytes: number;
+  exemplos_conflitos: string[];
+}
+
+export interface BhScanResult {
+  disponivel: boolean;
+  game_dir: string | null;
+  ignore_db?: boolean;
+  mensagem?: string;
+  arquivos_soltos: number;
+  soltos_por_pasta: Record<string, number>;
+  resumo: {
+    total_bh: number;
+    total_entradas: number;
+    conflitos_soltos: number;
+    corrompidas: number;
+    duplicadas: number;
+    sem_bh: number;
+    precisam_regenerar: number;
+  };
+  arquivos: BhScanItem[];
+}
+
+export interface BhRegenerateResult {
+  ok: boolean;
+  alterado: boolean;
+  backup_id: string | null;
+  resumo: {
+    arquivos_alterados: number;
+    arquivos_criados: number;
+    conflitos_removidos: number;
+    corrompidas_removidas: number;
+    duplicadas_removidas: number;
+    reconstruidos_do_big: number;
+  };
+  detalhes: Array<{
+    rel_bh: string;
+    acao: string;
+    entradas_finais: number;
+    conflitos_removidos: number;
+    corrompidas_removidas: number;
+    duplicadas_removidas: number;
+  }>;
+  mensagem: string;
+}
+
+export interface BhBackupEntry {
+  backup_id: string;
+  created_at: string;
+  total_arquivos: number;
+  resumo: Record<string, number>;
+}
+
+export interface CompdataFileSummary {
+  filename: string;
+  source_origin: string;
+  virtual_path: string;
+  tamanho: number;
+  linhas: number;
+  is_modified: boolean;
+  updated_at: string;
+}
+
+export interface CompdataFileDetail {
+  filename: string;
+  source_origin: string;
+  virtual_path: string;
+  original_content: string;
+  content: string;
+  is_modified: boolean;
+  updated_at: string;
+  parsed: {
+    tipo: 'compobj' | 'settings' | 'schedule' | 'advancement' | 'initteams' | 'raw';
+    total: number;
+    itens: Array<Record<string, string | number | boolean | null>>;
+  };
+}
+
+export interface CompdataValidationResult {
+  carregado: boolean;
+  resumo: {
+    erros: number;
+    avisos: number;
+    arquivos_verificados: number;
+  };
+  diagnosticos: Array<{
+    severidade: 'erro' | 'aviso';
+    arquivo: string;
+    codigo: string;
+    mensagem: string;
+  }>;
+}
+
+export interface CompdataBackupEntry {
+  backup_id: string;
+  created_at: string;
+  total_arquivos: number;
+  target_subdir: string;
+}
+
+export interface ModpackResult {
+  ok: boolean;
+  dry_run: boolean;
+  manifest: {
+    nome: string;
+    autor: string;
+    descricao: string;
+    source_project: string;
+    created_at: string;
+    version: number;
+  };
+  resumo: {
+    jogadores: number;
+    nomes: number;
+    vinculos: number;
+    ligas: number;
+    clubes: number;
+    kits: number;
+    escudos: number;
+    estadios: number;
+    treinadores: number;
+    formacoes: number;
+    textos_idioma: number;
+    compdata: number;
+    imagens: number;
+  };
+  mensagem: string;
+}
+
+
+
+

@@ -19,7 +19,9 @@ import {
   type PatchExportResult,
   type PatchPreview,
 } from '../services/api';
+import { BhRegeneratorPanel } from './BhRegeneratorPanel';
 import { CrashLogAnalyzer } from './CrashLogAnalyzer';
+import { ModPackPanel } from './ModPackPanel';
 
 interface PatchViewProps {
   projectId: string;
@@ -45,6 +47,13 @@ const OP_LABELS: Record<string, string> = {
   logo_liga: 'Logo liga (.dds)',
   kit_textura: 'Uniforme (.rx3)',
   rosto_jogador: 'Rosto 2D (.dds)',
+  texto_idioma: 'Texto idioma (.db)',
+  estadio_criado: 'Novo estádio',
+  estadio_editado: 'Estádio editado',
+  treinador_criado: 'Novo treinador',
+  treinador_editado: 'Treinador editado',
+  formacao_criada: 'Nova formação',
+  formacao_editada: 'Formação / tática',
 };
 
 function formatBytes(bytes: number): string {
@@ -392,6 +401,9 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
                   <div className="text-[10px] text-[#666]">
                     {preview.resumo.logos_pendentes} logo · {preview.resumo.kits_pendentes} kit ·{' '}
                     {preview.resumo.rostos_pendentes ?? 0} rosto
+                    {(preview.resumo.idioma_pendentes ?? 0) > 0
+                      ? ` · ${preview.resumo.idioma_pendentes} idioma`
+                      : ''}
                   </div>
                 </div>
                 <div className="border border-[#c8cdd3] bg-[#f8f9fa] px-3 py-2">
@@ -538,7 +550,29 @@ export function PatchView({ projectId, onNotify, onApplied }: PatchViewProps) {
       </div>
 
       {/* Analisador de Crash & Modo Carreira */}
-      <CrashLogAnalyzer projectId={projectId} compact onNotify={onNotify} />
+      <CrashLogAnalyzer
+        projectId={projectId}
+        compact
+        onNotify={onNotify}
+        onFixed={() => void loadAll()}
+      />
+
+      {/* Regenerador Completo de Arquivos .bh */}
+      <BhRegeneratorPanel
+        projectId={projectId}
+        onNotify={onNotify}
+        onRegenerated={() => void loadAll()}
+      />
+
+      {/* Exportar / Importar Pacote do Mod */}
+      <ModPackPanel
+        projectId={projectId}
+        onNotify={onNotify}
+        onImported={() => {
+          void loadAll();
+          onApplied?.();
+        }}
+      />
 
       {/* Painel de Backups e Rollback */}
       <div className="border border-[#7a8694] bg-[#f5f6f7] shadow-sm">

@@ -415,7 +415,7 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
           <button
             type="button"
             onClick={() => setViewMode((m) => (m === 'cm14' ? 'table' : 'cm14'))}
-            className={`inline-flex h-7 items-center gap-1 border px-2.5 text-[11px] ${
+            className={`inline-flex h-7 items-center gap-1 border px-2.5 text-[11px] transition-colors duration-150 ${
               viewMode === 'table'
                 ? 'border-[#0078d7] bg-[#cce4f7] font-semibold text-[#003c74]'
                 : 'border-[#7c9470] bg-[#f4fbf0] text-[#111] hover:border-[#0078d7] hover:bg-[#e5f1fb]'
@@ -434,6 +434,7 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
       )}
 
       {/* Modo Lista em Tabela */}
+      <div key={viewMode} className="subtab-fade flex min-h-0 flex-1 flex-col">
       {viewMode === 'table' ? (
         <div className="flex-1 overflow-auto bg-white">
           <table className="w-full border-collapse text-left text-[12px]">
@@ -919,6 +920,7 @@ export function LeaguesView({ projectId, onNotify, onOpenLeagueClubs }: LeaguesV
           </div>
         </div>
       )}
+      </div>
 
       {/* Modal Nova Liga */}
       {showCreateModal && (

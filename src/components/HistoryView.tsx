@@ -205,7 +205,7 @@ export function HistoryView({ projectId, onNotify, onUndone }: HistoryViewProps)
         <button
           type="button"
           onClick={() => setActiveTab('undo')}
-          className={`whitespace-nowrap border border-b-0 px-3 py-1.5 text-[12px] ${
+          className={`whitespace-nowrap border border-b-0 px-3 py-1.5 text-[12px] transition-colors duration-150 ${
             activeTab === 'undo'
               ? 'relative -mb-px border-[#adb5bd] bg-white font-semibold text-[#003c74]'
               : 'border-transparent text-[#333] hover:bg-[#dfe6ee]'
@@ -216,7 +216,7 @@ export function HistoryView({ projectId, onNotify, onUndone }: HistoryViewProps)
         <button
           type="button"
           onClick={() => setActiveTab('audit')}
-          className={`whitespace-nowrap border border-b-0 px-3 py-1.5 text-[12px] ${
+          className={`whitespace-nowrap border border-b-0 px-3 py-1.5 text-[12px] transition-colors duration-150 ${
             activeTab === 'audit'
               ? 'relative -mb-px border-[#adb5bd] bg-white font-semibold text-[#003c74]'
               : 'border-transparent text-[#333] hover:bg-[#dfe6ee]'
@@ -234,7 +234,9 @@ export function HistoryView({ projectId, onNotify, onUndone }: HistoryViewProps)
               <div key={i} className="h-7 rounded-[2px] bg-[#eceff2]" />
             ))}
           </div>
-        ) : activeTab === 'undo' ? (
+        ) : (
+          <div key={activeTab} className="subtab-fade">
+          {activeTab === 'undo' ? (
           <table className="w-full border-collapse text-left text-[12px]">
             <thead className="sticky top-0 z-10 bg-[#eceff2] text-[11px] font-semibold text-[#222]">
               <tr>
@@ -340,6 +342,8 @@ export function HistoryView({ projectId, onNotify, onUndone }: HistoryViewProps)
               )}
             </tbody>
           </table>
+          )}
+          </div>
         )}
       </div>
 

@@ -16,9 +16,11 @@ from backend.app.services.crash_analyzer import (
     EA_EPOCH_DATE,
     _compute_career_health,
     analyze_crash_and_career,
+    apply_career_auto_fixes,
     discover_crash_logs,
     extract_text_from_log_bytes,
 )
+from backend.app.services.history_service import undo_last
 
 
 def _ea_days(year: int, month: int, day: int) -> int:
@@ -271,6 +273,122 @@ class TestCrashAnalyzer(unittest.TestCase):
                 self.assertEqual(res["resumo"]["avisos"], 0)
                 self.assertGreaterEqual(res["resumo"]["checagens_ok"], 8)
                 self.assertEqual(res["resumo"]["arquivos_log_encontrados"], 2)
+            finally:
+                conn.close()
+
+    def test_auto_fix_resolves_fixable_issues_and_supports_undo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _db_path, conn = self._create_temp_db(tmpdir)
+            try:
+                self._seed_healthy_db(conn)
+                # Contrato inválido + idade extrema no jogador 1002
+                conn.execute(
+                    "UPDATE players SET contractvaliduntil = 2005, birthdate = ? WHERE playerid = 1002",
+                    (_ea_days(2005, 1, 1),),
+                )
+                # Jogador 1003 em dois clubes + camisa duplicada no clube 243
+                conn.execute(
+                    """
+                    INSERT INTO teamplayerlinks (teamid, playerid, position, jerseynumber, is_captain, raw_json)
+                    VALUES (243, 1003, 14, 1, 0, '{}')
+                    """
+                )
+                # Liga com nível 25 e nome vazio
+                conn.execute(
+                    """
+                    INSERT INTO leagues (leagueid, leaguename, leagueabbr, nationid, level, is_custom, is_modified, raw_json)
+                    VALUES (999, '   ', 'LQ', 45, 25, 1, 0, '{}')
+                    """
+                )
+                # Clube apontando para liga inexistente (8888)
+                conn.execute(
+                    """
+                    INSERT INTO teams (teamid, teamname, leagueid, nationid, assetid, raw_json)
+                    VALUES (900, 'Clube Orfao', 8888, 45, 900, '{}')
+                    """
+                )
+                # Remove goleiro do clube 241
+                conn.execute("UPDATE players SET preferredposition1 = 14 WHERE playerid = 1001")
+                conn.commit()
+
+                with mock.patch(
+                    "backend.app.services.crash_analyzer.detect_documents_fifa_dir",
+                    return_value=None,
+                ):
+                    before = analyze_crash_and_career(conn, studio_data_dir=Path(tmpdir) / "studio")
+                    before_codes = {d["codigo"] for d in before["diagnosticos"]}
+                    self.assertIn("CONTRATO_INVALIDO_JULHO", before_codes)
+                    self.assertIn("IDADE_EXTREMA_CARREIRA", before_codes)
+                    self.assertIn("JOGADOR_MULTIPLOS_CLUBES", before_codes)
+                    self.assertIn("CAMISA_DUPLICADA_CLUBE", before_codes)
+                    self.assertIn("LIGA_ID_OU_NIVEL_INVALIDO", before_codes)
+                    self.assertIn("CLUBE_LIGA_INEXISTENTE", before_codes)
+                    self.assertIn("CLUBE_SEM_GOLEIRO", before_codes)
+                    self.assertGreaterEqual(before["resumo"]["corrigiveis"], 7)
+
+                    fix_res = apply_career_auto_fixes(conn, studio_data_dir=Path(tmpdir) / "studio")
+                    self.assertGreater(fix_res["total_alteracoes"], 0)
+                    self.assertIsNotNone(fix_res["undo_id"])
+
+                    after_codes = {d["codigo"] for d in fix_res["analise"]["diagnosticos"]}
+                    for code in (
+                        "CONTRATO_INVALIDO_JULHO",
+                        "IDADE_EXTREMA_CARREIRA",
+                        "JOGADOR_MULTIPLOS_CLUBES",
+                        "CAMISA_DUPLICADA_CLUBE",
+                        "LIGA_ID_OU_NIVEL_INVALIDO",
+                        "CLUBE_LIGA_INEXISTENTE",
+                        "CLUBE_SEM_GOLEIRO",
+                    ):
+                        self.assertNotIn(code, after_codes, f"{code} deveria ter sido corrigido")
+
+                    # Confirma que jogadores modificados receberam is_modified = 1 e raw_json atualizado
+                    p1002 = conn.execute(
+                        "SELECT contractvaliduntil, is_modified, raw_json FROM players WHERE playerid = 1002"
+                    ).fetchone()
+                    self.assertEqual(p1002["contractvaliduntil"], 2016)
+                    self.assertEqual(p1002["is_modified"], 1)
+                    self.assertEqual(json.loads(p1002["raw_json"])["contractvaliduntil"], 2016)
+
+                    # Reverte tudo via Undo e verifica retorno do estado original
+                    undo_res = undo_last(conn)
+                    self.assertTrue(undo_res["undone"])
+                    reverted = analyze_crash_and_career(conn, studio_data_dir=Path(tmpdir) / "studio")
+                    reverted_codes = {d["codigo"] for d in reverted["diagnosticos"]}
+                    self.assertIn("CONTRATO_INVALIDO_JULHO", reverted_codes)
+                    self.assertIn("JOGADOR_MULTIPLOS_CLUBES", reverted_codes)
+                    self.assertIn("CLUBE_SEM_GOLEIRO", reverted_codes)
+            finally:
+                conn.close()
+
+    def test_auto_fix_targeted_single_code_leaves_others_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _db_path, conn = self._create_temp_db(tmpdir)
+            try:
+                self._seed_healthy_db(conn)
+                conn.execute("UPDATE players SET contractvaliduntil = 2001 WHERE playerid = 1002")
+                conn.execute(
+                    """
+                    INSERT INTO teamplayerlinks (teamid, playerid, position, jerseynumber, is_captain, raw_json)
+                    VALUES (243, 1003, 14, 99, 0, '{}')
+                    """
+                )
+                conn.commit()
+
+                with mock.patch(
+                    "backend.app.services.crash_analyzer.detect_documents_fifa_dir",
+                    return_value=None,
+                ):
+                    fix_res = apply_career_auto_fixes(
+                        conn,
+                        codes=["CONTRATO_INVALIDO_JULHO", "NAO_EXISTE"],
+                        studio_data_dir=Path(tmpdir) / "studio",
+                    )
+                self.assertIn("NAO_EXISTE", fix_res["ignorados"])
+                self.assertEqual(fix_res["corrigidos"].get("CONTRATO_INVALIDO_JULHO"), 1)
+                after_codes = {d["codigo"] for d in fix_res["analise"]["diagnosticos"]}
+                self.assertNotIn("CONTRATO_INVALIDO_JULHO", after_codes)
+                self.assertIn("JOGADOR_MULTIPLOS_CLUBES", after_codes)
             finally:
                 conn.close()
 

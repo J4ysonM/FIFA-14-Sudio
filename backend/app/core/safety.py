@@ -266,6 +266,43 @@ def apply_gfx_with_backup(
     }
 
 
+def apply_lang_with_backup(
+    staged_lang_files: list[tuple[Path, Path]],
+    backup_dir: Path,
+) -> dict[str, Any]:
+    """Faz backup de cada arquivo de idioma (`por_br.db`, `eng_us.db`) e aplica substituição atômica."""
+    lang_backup_dir = (backup_dir / "lang_backup").resolve()
+    lang_manifest: list[dict[str, str]] = []
+
+    for staged_file, target_lang_db in staged_lang_files:
+        orig_resolved = target_lang_db.resolve()
+        if not orig_resolved.is_file():
+            raise SafetyError(f"Arquivo de idioma não encontrado: {orig_resolved}")
+        lang_backup_dir.mkdir(parents=True, exist_ok=True)
+        bak_file = (lang_backup_dir / orig_resolved.name).resolve()
+        shutil.copy2(orig_resolved, bak_file)
+        bak_hash = sha256_file(bak_file)
+        atomic_replace_file(staged_file, orig_resolved)
+        lang_manifest.append(
+            {
+                "original": str(orig_resolved),
+                "backup": str(bak_file),
+                "sha256": bak_hash,
+            }
+        )
+
+    manifest_path = backup_dir / "manifest.json"
+    if manifest_path.is_file() and lang_manifest:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["lang_backup"] = lang_manifest
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    return {"lang_updated": len(lang_manifest)}
+
+
 def list_backups(backup_root: Path, project_id: str) -> list[dict[str, Any]]:
     """Lista backups disponíveis para o projeto (do mais recente para o mais antigo)."""
     if not SAFE_ID_RE.match(project_id):
@@ -293,7 +330,7 @@ def list_backups(backup_root: Path, project_id: str) -> list[dict[str, Any]]:
 
 
 def restore_backup(backup_root: Path, project_id: str, backup_id: str) -> dict[str, Any]:
-    """Restaura um backup validando integridade SHA-256 e restaurando squads arquivados."""
+    """Restaura um backup validando integridade SHA-256 e restaurando squads e idioma arquivados."""
     if not SAFE_ID_RE.match(project_id) or not SAFE_ID_RE.match(backup_id):
         raise SafetyError("Identificador de backup ou projeto inválido.")
 
@@ -353,6 +390,17 @@ def restore_backup(backup_root: Path, project_id: str, backup_id: str) -> dict[s
                 target.unlink(missing_ok=True)
                 restored_gfx += 1
 
+    restored_lang = 0
+    for entry in manifest.get("lang_backup", []):
+        bak = Path(entry["backup"])
+        orig = Path(entry["original"])
+        if bak.is_file() and orig.parent.is_dir():
+            expected_lang_hash = entry.get("sha256")
+            if expected_lang_hash and sha256_file(bak) != expected_lang_hash:
+                continue
+            atomic_replace_file(bak, orig)
+            restored_lang += 1
+
     return {
         "restaurado": True,
         "backup_id": backup_id,
@@ -360,4 +408,5 @@ def restore_backup(backup_root: Path, project_id: str, backup_id: str) -> dict[s
         "sha256": actual_hash,
         "squads_restaurados": restored_squads,
         "graficos_restaurados": restored_gfx,
+        "idiomas_restaurados": restored_lang,
     }

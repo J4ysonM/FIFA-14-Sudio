@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.app.core.safety import detect_documents_fifa_dir, list_squad_files
+from backend.app.services.history_service import record_undo
 
 MAX_LOG_READ_BYTES = 8 * 1024 * 1024  # 8 MB para leitura rápida e segura de .dmp/.log
 FIFA14_REF_DATE = date(2013, 9, 1)
@@ -189,6 +190,42 @@ def discover_crash_logs(
     return found[:25]
 
 
+AUTO_FIX_SPECS: dict[str, str] = {
+    "TPL_PLAYER_ORFAO": "Remover vínculos de elenco órfãos",
+    "JOGADOR_MULTIPLOS_CLUBES": "Manter apenas o clube principal de cada jogador",
+    "CONTRATO_INVALIDO_JULHO": "Ajustar contratos inválidos para 2016",
+    "IDADE_EXTREMA_CARREIRA": "Ajustar datas de nascimento extremas para faixa segura",
+    "PLAYERNAME_REFERENCIA_QUEBRADA": "Redefinir referências quebradas de nome para padrão (0)",
+    "LIGA_ID_OU_NIVEL_INVALIDO": "Corrigir nível (1–10) e nomes em branco de ligas",
+    "CLUBE_LIGA_INEXISTENTE": "Limpar liga inexistente em clubes órfãos",
+    "CLUBE_SEM_GOLEIRO": "Definir um goleiro (GOL) nos clubes sem goleiro",
+    "CAMISA_DUPLICADA_CLUBE": "Renumerar camisas duplicadas no mesmo clube",
+}
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
+def _update_raw_json(raw_str: str | None, updates: dict[str, Any]) -> str:
+    try:
+        data = json.loads(raw_str or "{}")
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    for k, v in updates.items():
+        if v is None:
+            data.pop(k, None)
+        else:
+            data[k] = v
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _date_to_ea_days(d: date) -> int:
+    return (d - EA_EPOCH_DATE).days
+
+
 def _make_diag(
     codigo: str,
     severidade: str,
@@ -198,6 +235,7 @@ def _make_diag(
     solucao: str,
     evidencias: list[str] | None = None,
 ) -> dict[str, Any]:
+    action_label = AUTO_FIX_SPECS.get(codigo)
     return {
         "codigo": codigo,
         "severidade": severidade,
@@ -206,6 +244,8 @@ def _make_diag(
         "detalhe": detalhe,
         "solucao": solucao,
         "evidencias": (evidencias or [])[:8],
+        "corrigivel": action_label is not None,
+        "acao_correcao": action_label,
     }
 
 
@@ -1004,6 +1044,7 @@ def analyze_crash_and_career(
 
     criticos = sum(1 for d in all_diags if d["severidade"] in ("critico", "alto"))
     avisos = sum(1 for d in all_diags if d["severidade"] in ("aviso", "info"))
+    corrigiveis = sum(1 for d in all_diags if d.get("corrigivel"))
 
     return {
         "resumo": {
@@ -1011,6 +1052,7 @@ def analyze_crash_and_career(
             "total_diagnosticos": len(all_diags),
             "criticos": criticos,
             "avisos": avisos,
+            "corrigiveis": corrigiveis,
             "checagens_ok": checks_ok,
             "arquivos_log_encontrados": len(detected_logs),
             "squads_em_cache": squads_count,
@@ -1019,4 +1061,414 @@ def analyze_crash_and_career(
         "ids_citados_no_log": cited_ids,
         "logs_detectados": detected_logs,
         "log_analisado": log_meta,
+    }
+
+
+def apply_career_auto_fixes(
+    conn: sqlite3.Connection,
+    codes: list[str] | None = None,
+    studio_data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Aplica correções automáticas seguras e reversíveis para erros do Modo Carreira."""
+    requested = (
+        [c for c in dict.fromkeys(codes) if c in AUTO_FIX_SPECS]
+        if codes
+        else list(AUTO_FIX_SPECS.keys())
+    )
+    requested_set = set(requested)
+
+    undo_ops: list[dict[str, Any]] = []
+    fixed_counts: dict[str, int] = {}
+    ignored: list[str] = []
+    resumo_acoes: list[str] = []
+
+    if codes:
+        for c in dict.fromkeys(codes):
+            if c not in AUTO_FIX_SPECS:
+                ignored.append(c)
+
+    player_cols = _table_columns(conn, "players") if _table_columns(conn, "players") else set()
+    tpl_cols = _table_columns(conn, "teamplayerlinks") if _table_exists(conn, "teamplayerlinks") else set()
+    team_cols = _table_columns(conn, "teams") if _table_exists(conn, "teams") else set()
+    league_cols = _table_columns(conn, "leagues") if _table_exists(conn, "leagues") else set()
+
+    def _row_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {k: row[k] for k in row.keys()}
+
+    def _add_count(code: str, n: int) -> None:
+        if n > 0:
+            fixed_counts[code] = fixed_counts.get(code, 0) + n
+
+    # 1. Vínculos órfãos em teamplayerlinks
+    if "TPL_PLAYER_ORFAO" in requested_set and tpl_cols:
+        orphans = conn.execute(
+            """
+            SELECT tpl.* FROM teamplayerlinks tpl
+            LEFT JOIN players p ON p.playerid = tpl.playerid
+            WHERE p.playerid IS NULL
+            """
+        ).fetchall()
+        for row in orphans:
+            undo_ops.append({"op": "restore_deleted", "table": "teamplayerlinks", "row": _row_dict(row)})
+            conn.execute(
+                "DELETE FROM teamplayerlinks WHERE artificialkey = ?",
+                (row["artificialkey"],),
+            )
+        if orphans:
+            _add_count("TPL_PLAYER_ORFAO", len(orphans))
+            resumo_acoes.append(f"{len(orphans)} vínculo(s) órfão(s) removido(s) de teamplayerlinks.")
+
+    # 2. Jogadores em múltiplos clubes (mantém capitão ou primeiro vínculo)
+    if "JOGADOR_MULTIPLOS_CLUBES" in requested_set and tpl_cols:
+        dup_pids = conn.execute(
+            """
+            SELECT playerid FROM teamplayerlinks
+            GROUP BY playerid
+            HAVING COUNT(DISTINCT teamid) > 1
+            """
+        ).fetchall()
+        removed = 0
+        for dr in dup_pids:
+            links = conn.execute(
+                """
+                SELECT * FROM teamplayerlinks
+                WHERE playerid = ?
+                ORDER BY is_captain DESC, artificialkey ASC
+                """,
+                (dr["playerid"],),
+            ).fetchall()
+            for extra in links[1:]:
+                undo_ops.append({"op": "restore_deleted", "table": "teamplayerlinks", "row": _row_dict(extra)})
+                conn.execute(
+                    "DELETE FROM teamplayerlinks WHERE artificialkey = ?",
+                    (extra["artificialkey"],),
+                )
+                removed += 1
+        if removed:
+            _add_count("JOGADOR_MULTIPLOS_CLUBES", removed)
+            resumo_acoes.append(f"{removed} vínculo(s) duplicado(s) de jogador em múltiplos clubes removido(s).")
+
+    # 3. Contratos inválidos (< 2013 ou > 2026) -> 2016
+    if "CONTRATO_INVALIDO_JULHO" in requested_set and player_cols:
+        rows = conn.execute(
+            """
+            SELECT * FROM players
+            WHERE contractvaliduntil IS NULL OR contractvaliduntil < 2013 OR contractvaliduntil > 2026
+            """
+        ).fetchall()
+        for row in rows:
+            undo_ops.append(
+                {
+                    "op": "restore_updated",
+                    "table": "players",
+                    "pk_col": "playerid",
+                    "pk_val": row["playerid"],
+                    "row": _row_dict(row),
+                }
+            )
+            new_raw = _update_raw_json(row["raw_json"], {"contractvaliduntil": 2016})
+            if "is_modified" in player_cols:
+                conn.execute(
+                    "UPDATE players SET contractvaliduntil = 2016, is_modified = 1, raw_json = ? WHERE playerid = ?",
+                    (new_raw, row["playerid"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE players SET contractvaliduntil = 2016, raw_json = ? WHERE playerid = ?",
+                    (new_raw, row["playerid"]),
+                )
+        if rows:
+            _add_count("CONTRATO_INVALIDO_JULHO", len(rows))
+            resumo_acoes.append(f"{len(rows)} contrato(s) inválido(s) ajustado(s) para 2016.")
+
+    # 4. Datas de nascimento extremas (< 15 ou > 50 anos em 2013-09-01)
+    if "IDADE_EXTREMA_CARREIRA" in requested_set and player_cols:
+        bdate_rows = conn.execute("SELECT * FROM players").fetchall()
+        safe_young = _date_to_ea_days(date(1993, 6, 15))  # ~20 anos em 2013
+        safe_old = _date_to_ea_days(date(1975, 6, 15))    # ~38 anos em 2013
+        fixed_age = 0
+        for row in bdate_rows:
+            age = _age_in_fifa14(int(row["birthdate"] or 0))
+            if age is None or age < 15 or age > 50:
+                target_bdate = safe_old if (age is not None and age > 50) else safe_young
+                undo_ops.append(
+                    {
+                        "op": "restore_updated",
+                        "table": "players",
+                        "pk_col": "playerid",
+                        "pk_val": row["playerid"],
+                        "row": _row_dict(row),
+                    }
+                )
+                new_raw = _update_raw_json(row["raw_json"], {"birthdate": target_bdate})
+                if "is_modified" in player_cols:
+                    conn.execute(
+                        "UPDATE players SET birthdate = ?, is_modified = 1, raw_json = ? WHERE playerid = ?",
+                        (target_bdate, new_raw, row["playerid"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE players SET birthdate = ?, raw_json = ? WHERE playerid = ?",
+                        (target_bdate, new_raw, row["playerid"]),
+                    )
+                fixed_age += 1
+        if fixed_age:
+            _add_count("IDADE_EXTREMA_CARREIRA", fixed_age)
+            resumo_acoes.append(f"{fixed_age} data(s) de nascimento extrema(s) ajustada(s) para faixa segura.")
+
+    # 5. Referências quebradas de playernames -> nameid 0 (garantindo linha 0 se ausente)
+    if "PLAYERNAME_REFERENCIA_QUEBRADA" in requested_set and player_cols and _table_exists(conn, "playernames"):
+        has_zero = conn.execute("SELECT 1 FROM playernames WHERE nameid = 0").fetchone()
+        if has_zero is not None:
+            bad_names = conn.execute(
+                """
+                SELECT p.* FROM players p
+                WHERE NOT EXISTS (SELECT 1 FROM playernames fn WHERE fn.nameid = p.firstnameid)
+                   OR NOT EXISTS (SELECT 1 FROM playernames ln WHERE ln.nameid = p.lastnameid)
+                """
+            ).fetchall()
+            fixed_names = 0
+            for row in bad_names:
+                fn_ok = conn.execute(
+                    "SELECT 1 FROM playernames WHERE nameid = ?", (row["firstnameid"],)
+                ).fetchone() is not None
+                ln_ok = conn.execute(
+                    "SELECT 1 FROM playernames WHERE nameid = ?", (row["lastnameid"],)
+                ).fetchone() is not None
+                new_fn = row["firstnameid"] if fn_ok else 0
+                new_ln = row["lastnameid"] if ln_ok else 0
+                undo_ops.append(
+                    {
+                        "op": "restore_updated",
+                        "table": "players",
+                        "pk_col": "playerid",
+                        "pk_val": row["playerid"],
+                        "row": _row_dict(row),
+                    }
+                )
+                new_raw = _update_raw_json(row["raw_json"], {"firstnameid": new_fn, "lastnameid": new_ln})
+                if "is_modified" in player_cols:
+                    conn.execute(
+                        "UPDATE players SET firstnameid = ?, lastnameid = ?, is_modified = 1, raw_json = ? WHERE playerid = ?",
+                        (new_fn, new_ln, new_raw, row["playerid"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE players SET firstnameid = ?, lastnameid = ?, raw_json = ? WHERE playerid = ?",
+                        (new_fn, new_ln, new_raw, row["playerid"]),
+                    )
+                fixed_names += 1
+            if fixed_names:
+                _add_count("PLAYERNAME_REFERENCIA_QUEBRADA", fixed_names)
+                resumo_acoes.append(f"{fixed_names} referência(s) quebrada(s) de nome redefinida(s) para 0.")
+
+    # 6. Ligas com nível fora de 1..10 ou nome vazio (ID inválido não é alterado automaticamente)
+    if "LIGA_ID_OU_NIVEL_INVALIDO" in requested_set and league_cols:
+        bad_lgs = conn.execute(
+            """
+            SELECT * FROM leagues
+            WHERE (leagueid > 0 AND leagueid <= ?)
+              AND (TRIM(COALESCE(leaguename, '')) = '' OR level < 1 OR level > 10)
+            """,
+            (MAX_SAFE_LEAGUE_ID,),
+        ).fetchall()
+        for row in bad_lgs:
+            new_name = str(row["leaguename"] or "").strip() or f"Liga {row['leagueid']}"
+            raw_level = int(row["level"] if row["level"] is not None else 1)
+            new_level = max(1, min(10, raw_level))
+            undo_ops.append(
+                {
+                    "op": "restore_updated",
+                    "table": "leagues",
+                    "pk_col": "leagueid",
+                    "pk_val": row["leagueid"],
+                    "row": _row_dict(row),
+                }
+            )
+            new_raw = _update_raw_json(row["raw_json"], {"leaguename": new_name, "level": new_level})
+            if "is_modified" in league_cols:
+                conn.execute(
+                    "UPDATE leagues SET leaguename = ?, level = ?, is_modified = 1, raw_json = ? WHERE leagueid = ?",
+                    (new_name, new_level, new_raw, row["leagueid"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE leagues SET leaguename = ?, level = ?, raw_json = ? WHERE leagueid = ?",
+                    (new_name, new_level, new_raw, row["leagueid"]),
+                )
+        if bad_lgs:
+            _add_count("LIGA_ID_OU_NIVEL_INVALIDO", len(bad_lgs))
+            resumo_acoes.append(f"{len(bad_lgs)} liga(s) ajustada(s) (nome/nível 1–10).")
+
+    # 7. Clubes apontando para liga inexistente -> limpa leagueid (NULL)
+    if "CLUBE_LIGA_INEXISTENTE" in requested_set and team_cols and league_cols:
+        orphan_teams = conn.execute(
+            """
+            SELECT t.* FROM teams t
+            LEFT JOIN leagues l ON l.leagueid = t.leagueid
+            WHERE typeof(t.leagueid) = 'integer' AND t.leagueid > 0 AND l.leagueid IS NULL
+            """
+        ).fetchall()
+        for row in orphan_teams:
+            undo_ops.append(
+                {
+                    "op": "restore_updated",
+                    "table": "teams",
+                    "pk_col": "teamid",
+                    "pk_val": row["teamid"],
+                    "row": _row_dict(row),
+                }
+            )
+            new_raw = _update_raw_json(row["raw_json"], {"leagueid": None})
+            if "is_modified" in team_cols:
+                conn.execute(
+                    "UPDATE teams SET leagueid = NULL, is_modified = 1, raw_json = ? WHERE teamid = ?",
+                    (new_raw, row["teamid"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE teams SET leagueid = NULL, raw_json = ? WHERE teamid = ?",
+                    (new_raw, row["teamid"]),
+                )
+        if orphan_teams:
+            _add_count("CLUBE_LIGA_INEXISTENTE", len(orphan_teams))
+            resumo_acoes.append(f"{len(orphan_teams)} clube(s) desvinculado(s) de liga inexistente.")
+
+    # 8. Clubes com elenco sem goleiro -> promove atleta com maior gkreflexes (desempate: menor overall)
+    if "CLUBE_SEM_GOLEIRO" in requested_set and team_cols and tpl_cols and player_cols:
+        no_gk_teams = conn.execute(
+            """
+            SELECT t.teamid, t.teamname FROM teams t
+            WHERE EXISTS (SELECT 1 FROM teamplayerlinks tpl WHERE tpl.teamid = t.teamid)
+              AND NOT EXISTS (
+                  SELECT 1 FROM teamplayerlinks tpl
+                  JOIN players p ON p.playerid = tpl.playerid
+                  WHERE tpl.teamid = t.teamid AND p.preferredposition1 = 0
+              )
+            """
+        ).fetchall()
+        fixed_gk = 0
+        for tr in no_gk_teams:
+            cand = conn.execute(
+                """
+                SELECT p.* FROM teamplayerlinks tpl
+                JOIN players p ON p.playerid = tpl.playerid
+                WHERE tpl.teamid = ?
+                ORDER BY p.gkreflexes DESC, p.overallrating ASC, p.playerid ASC
+                LIMIT 1
+                """,
+                (tr["teamid"],),
+            ).fetchone()
+            if cand is None:
+                continue
+            undo_ops.append(
+                {
+                    "op": "restore_updated",
+                    "table": "players",
+                    "pk_col": "playerid",
+                    "pk_val": cand["playerid"],
+                    "row": _row_dict(cand),
+                }
+            )
+            new_raw = _update_raw_json(cand["raw_json"], {"preferredposition1": 0})
+            if "is_modified" in player_cols:
+                conn.execute(
+                    "UPDATE players SET preferredposition1 = 0, is_modified = 1, raw_json = ? WHERE playerid = ?",
+                    (new_raw, cand["playerid"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE players SET preferredposition1 = 0, raw_json = ? WHERE playerid = ?",
+                    (new_raw, cand["playerid"]),
+                )
+            fixed_gk += 1
+        if fixed_gk:
+            _add_count("CLUBE_SEM_GOLEIRO", fixed_gk)
+            resumo_acoes.append(f"{fixed_gk} jogador(es) definido(s) como goleiro (GOL) em clubes sem goleiro.")
+
+    # 9. Camisas duplicadas no mesmo clube -> renumera duplicatas para próximo número livre (1..99)
+    if "CAMISA_DUPLICADA_CLUBE" in requested_set and tpl_cols:
+        dup_teams = conn.execute(
+            """
+            SELECT DISTINCT teamid FROM teamplayerlinks
+            GROUP BY teamid, jerseynumber
+            HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        renumbered = 0
+        for tr in dup_teams:
+            tid = tr["teamid"]
+            links = conn.execute(
+                """
+                SELECT * FROM teamplayerlinks
+                WHERE teamid = ?
+                ORDER BY is_captain DESC, artificialkey ASC
+                """,
+                (tid,),
+            ).fetchall()
+            used: set[int] = set()
+            for lr in links:
+                num = int(lr["jerseynumber"] or 1)
+                if num not in used and 1 <= num <= 99:
+                    used.add(num)
+                    continue
+                new_num = next((n for n in range(1, 100) if n not in used), None)
+                if new_num is None:
+                    continue
+                used.add(new_num)
+                undo_ops.append(
+                    {
+                        "op": "restore_updated",
+                        "table": "teamplayerlinks",
+                        "pk_col": "artificialkey",
+                        "pk_val": lr["artificialkey"],
+                        "row": _row_dict(lr),
+                    }
+                )
+                new_raw = _update_raw_json(lr["raw_json"], {"jerseynumber": new_num})
+                conn.execute(
+                    "UPDATE teamplayerlinks SET jerseynumber = ?, raw_json = ? WHERE artificialkey = ?",
+                    (new_num, new_raw, lr["artificialkey"]),
+                )
+                renumbered += 1
+        if renumbered:
+            _add_count("CAMISA_DUPLICADA_CLUBE", renumbered)
+            resumo_acoes.append(f"{renumbered} camisa(s) duplicada(s) renumerada(s).")
+
+    total_alteracoes = len(undo_ops)
+    undo_id: int | None = None
+    if undo_ops:
+        summary = f"Correção automática Modo Carreira ({total_alteracoes} alteração(ões))"
+        undo_id = record_undo(
+            conn,
+            action="crash_autofix",
+            entity_type="project",
+            entity_id=None,
+            summary=summary,
+            snapshot={"ops": undo_ops, "codes": list(fixed_counts.keys())},
+        )
+        if _table_exists(conn, "audit_log"):
+            conn.execute(
+                """
+                INSERT INTO audit_log (action, entity_type, message, details_json)
+                VALUES ('correcao_automatica_carreira', 'project', ?, ?)
+                """,
+                (
+                    summary,
+                    json.dumps(
+                        {"corrigidos": fixed_counts, "resumo_acoes": resumo_acoes},
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+        conn.commit()
+
+    analise = analyze_crash_and_career(conn, studio_data_dir=studio_data_dir)
+    return {
+        "corrigidos": fixed_counts,
+        "ignorados": ignored,
+        "total_alteracoes": total_alteracoes,
+        "resumo_acoes": resumo_acoes,
+        "undo_id": undo_id,
+        "analise": analise,
     }

@@ -21,6 +21,7 @@ from typing import Any
 from backend.app.core.safety import (
     SafetyError,
     apply_gfx_with_backup,
+    apply_lang_with_backup,
     archive_and_clear_squad_files,
     atomic_replace_file,
     create_backup,
@@ -44,6 +45,13 @@ from backend.app.services.gfx_exporter import (
     render_gfx_files,
     strip_conflicting_bh_entries,
 )
+from backend.app.services.lang_service import (
+    LangServiceError,
+    clear_applied_lang_overrides,
+    collect_pending_lang_batches,
+    serialize_lang_batch,
+)
+from backend.app.services.world_service import TACTIC_FIELDS, ensure_world_tables
 from backend.app.services.t3db_bridge import T3DBError, apply_batch, read_table
 from backend.app.services.validator import ATTRIBUTE_COLUMNS, validate_project
 
@@ -599,6 +607,116 @@ def build_patch_plan(
             }
         )
 
+    # 4b2. Estádios, Treinadores e Formações/Táticas (`stadiums`, `managers`, `formations`)
+    ensure_world_tables(conn)
+    estadios_mod = 0
+    st_meta = meta_schema.get("stadiums")
+    st_rows = conn.execute("SELECT * FROM stadiums WHERE is_modified = 1 ORDER BY stadiumid ASC").fetchall()
+    st_tpl = {}
+    for srow in conn.execute("SELECT raw_json FROM stadiums WHERE is_custom = 0 LIMIT 1").fetchall():
+        st_tpl = _parse_json_obj(srow["raw_json"])
+    for sr in st_rows:
+        sid = int(sr["stadiumid"])
+        raw_obj = _parse_json_obj(sr["raw_json"])
+        is_new_st = bool(sr["is_custom"]) and not bool(raw_obj.get("patched_to_db"))
+        base_st: dict[str, int | str] = {
+            "stadiumid": sid,
+            "name": str(sr["name"]),
+            "capacity": int(sr["capacity"]),
+            "yearbuilt": int(sr["yearbuilt"]),
+        }
+        if sr["nationid"] is not None:
+            if st_meta and "nationid" in st_meta["fields"] and "countrycode" not in st_meta["fields"]:
+                base_st["nationid"] = int(sr["nationid"])
+            else:
+                base_st["countrycode"] = int(sr["nationid"])
+        if is_new_st:
+            full_st = _fill_missing_meta_defaults(base_st, st_meta, st_tpl)
+            filt_st = _filter_to_meta_fields(full_st, st_meta)
+            edits.append({"op": "insert_row", "table": "stadiums", "values": filt_st})
+            preview_items.append({"tipo": "estadio_criado", "entidade": f"{sr['name']} (ID {sid})", "detalhe": f"Novo estádio ({sr['capacity']} lug.)"})
+        else:
+            upd_st = _filter_to_meta_fields(base_st, st_meta, exclude={"stadiumid"})
+            if upd_st:
+                edits.append({"op": "update_row", "table": "stadiums", "key": {"stadiumid": sid}, "values": upd_st})
+            preview_items.append({"tipo": "estadio_editado", "entidade": f"{sr['name']} (ID {sid})", "detalhe": f"Estádio atualizado ({sr['capacity']} lug.)"})
+        estadios_mod += 1
+
+    treinadores_mod = 0
+    mg_meta = meta_schema.get("managers")
+    mg_rows = conn.execute("SELECT * FROM managers WHERE is_modified = 1 ORDER BY managerid ASC").fetchall()
+    mg_tpl = {}
+    for mrow in conn.execute("SELECT raw_json FROM managers WHERE is_custom = 0 LIMIT 1").fetchall():
+        mg_tpl = _parse_json_obj(mrow["raw_json"])
+    for mr in mg_rows:
+        mid = int(mr["managerid"])
+        raw_obj = _parse_json_obj(mr["raw_json"])
+        is_new_mg = bool(mr["is_custom"]) and not bool(raw_obj.get("patched_to_db"))
+        base_mg: dict[str, int | str] = {
+            "managerid": mid,
+            "firstname": str(mr["firstname"] or ""),
+            "surname": str(mr["surname"] or ""),
+            "commonname": str(mr["commonname"] or ""),
+            "headassetid": int(mr["headassetid"] or 0),
+            "suitcode": int(mr["suitcode"] or 0),
+            "skintypecode": int(mr["skintypecode"] or 1),
+        }
+        if mr["nationality"] is not None:
+            base_mg["nationality"] = int(mr["nationality"])
+        if mr["teamid"] is not None:
+            base_mg["teamid"] = int(mr["teamid"])
+        label = (str(mr["commonname"] or "") or f"{mr['firstname']} {mr['surname']}").strip() or f"ID {mid}"
+        if is_new_mg:
+            full_mg = _fill_missing_meta_defaults(base_mg, mg_meta, mg_tpl)
+            filt_mg = _filter_to_meta_fields(full_mg, mg_meta)
+            edits.append({"op": "insert_row", "table": "managers", "values": filt_mg})
+            preview_items.append({"tipo": "treinador_criado", "entidade": f"{label} (ID {mid})", "detalhe": "Novo treinador"})
+        else:
+            upd_mg = _filter_to_meta_fields(base_mg, mg_meta, exclude={"managerid"})
+            if upd_mg:
+                edits.append({"op": "update_row", "table": "managers", "key": {"managerid": mid}, "values": upd_mg})
+            preview_items.append({"tipo": "treinador_editado", "entidade": f"{label} (ID {mid})", "detalhe": "Treinador atualizado"})
+        treinadores_mod += 1
+
+    formacoes_mod = 0
+    fm_meta = meta_schema.get("formations")
+    fm_rows = conn.execute("SELECT * FROM formations WHERE is_modified = 1 ORDER BY formationid ASC").fetchall()
+    fm_tpl = {}
+    for frow in conn.execute("SELECT raw_json FROM formations WHERE is_custom = 0 LIMIT 1").fetchall():
+        fm_tpl = _parse_json_obj(frow["raw_json"])
+    for fr in fm_rows:
+        fid = int(fr["formationid"])
+        raw_obj = _parse_json_obj(fr["raw_json"])
+        is_new_fm = bool(fr["is_custom"]) and not bool(raw_obj.get("patched_to_db"))
+        base_fm: dict[str, int | str | float] = {
+            "formationid": fid,
+            "formationname": str(fr["formationname"]),
+            **{k: int(fr[k]) for k in TACTIC_FIELDS},
+        }
+        if fr["teamid"] is not None:
+            base_fm["teamid"] = int(fr["teamid"])
+        try:
+            pos_list = json.loads(fr["positions_json"] or "[]")
+            if isinstance(pos_list, list):
+                for p in pos_list[:11]:
+                    slot = int(p.get("slot", 0))
+                    base_fm[f"offset{slot}x"] = float(p.get("x", 0.5))
+                    base_fm[f"offset{slot}y"] = float(p.get("y", 0.5))
+                    base_fm[f"position{slot}"] = int(p.get("position", 0))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+        if is_new_fm:
+            full_fm = _fill_missing_meta_defaults(base_fm, fm_meta, fm_tpl)
+            filt_fm = _filter_to_meta_fields(full_fm, fm_meta)
+            edits.append({"op": "insert_row", "table": "formations", "values": filt_fm})
+            preview_items.append({"tipo": "formacao_criada", "entidade": f"{fr['formationname']} (ID {fid})", "detalhe": "Nova formação/tática"})
+        else:
+            upd_fm = _filter_to_meta_fields(base_fm, fm_meta, exclude={"formationid"})
+            if upd_fm:
+                edits.append({"op": "update_row", "table": "formations", "key": {"formationid": fid}, "values": upd_fm})
+            preview_items.append({"tipo": "formacao_editada", "entidade": f"{fr['formationname']} (ID {fid})", "detalhe": "Formação/tática atualizada"})
+        formacoes_mod += 1
+
     # 4c. Vínculos Liga <-> Clube (`leagueteamlinks`) quando clubes ou ligas mudaram
     league_team_changes = 0
     if source_exists and meta_exists and (touched_team_ids or deleted_club_ids or deleted_league_ids):
@@ -868,13 +986,27 @@ def build_patch_plan(
         kits_pendentes = 0
         rostos_pendentes = 0
 
+    lang_batches = collect_pending_lang_batches(conn)
+    lang_pendentes = sum(int(b["total"]) for b in lang_batches)
+    lang_arquivos_ok = all(bool(b["existe"]) for b in lang_batches)
+    for lb in lang_batches:
+        for item in lb["itens"][:30]:
+            preview_items.append(
+                {
+                    "tipo": "texto_idioma",
+                    "entidade": item["stringid"] or f"hash {item['hashid']}",
+                    "detalhe": f"{lb['nome']}: \"{item['original_text']}\" → \"{item['new_text']}\"",
+                }
+            )
+
     graficos_pendentes = len(gfx_ops)
     game_dir = _resolve_game_dir(conn, meta)
     can_apply = bool(
         validation.get("ok")
-        and (edits or gfx_ops)
+        and (edits or gfx_ops or lang_batches)
         and (not edits or (source_exists and meta_exists))
         and (not gfx_ops or game_dir is not None)
+        and (not lang_batches or lang_arquivos_ok)
     )
 
     resumo = {
@@ -895,7 +1027,11 @@ def build_patch_plan(
         "kits_pendentes": int(kits_pendentes),
         "rostos_pendentes": int(rostos_pendentes),
         "graficos_pendentes": int(graficos_pendentes),
-        "total_operacoes": len(edits) + len(gfx_ops),
+        "idioma_pendentes": int(lang_pendentes),
+        "estadios_modificados": int(estadios_mod),
+        "treinadores_modificados": int(treinadores_mod),
+        "formacoes_modificadas": int(formacoes_mod),
+        "total_operacoes": len(edits) + len(gfx_ops) + int(lang_pendentes),
     }
 
     return {
@@ -916,6 +1052,7 @@ def build_patch_plan(
         "pode_aplicar": can_apply,
         "edits": edits,
         "gfx_ops": gfx_ops,
+        "lang_batches": lang_batches,
         "game_dir": str(game_dir) if game_dir else None,
     }
 
@@ -968,6 +1105,25 @@ def _mark_exported_clean(conn: sqlite3.Connection, new_sha256: str | None, backu
                 (int(lg["leagueid"]),),
             )
 
+    ensure_world_tables(conn)
+    for table, pk in (("stadiums", "stadiumid"), ("managers", "managerid"), ("formations", "formationid")):
+        wrows = conn.execute(
+            f"SELECT {pk}, is_custom, raw_json FROM {table} WHERE is_modified = 1 OR is_custom = 1"
+        ).fetchall()
+        for wr in wrows:
+            wraw = _parse_json_obj(wr["raw_json"])
+            if wr["is_custom"] and not wraw.get("patched_to_db"):
+                wraw["patched_to_db"] = True
+                conn.execute(
+                    f"UPDATE {table} SET raw_json = ?, is_modified = 0 WHERE {pk} = ?",
+                    (json.dumps(wraw, ensure_ascii=False), int(wr[pk])),
+                )
+            else:
+                conn.execute(
+                    f"UPDATE {table} SET is_modified = 0 WHERE {pk} = ?",
+                    (int(wr[pk]),),
+                )
+
     link_rows = conn.execute("SELECT artificialkey, raw_json FROM teamplayerlinks").fetchall()
     for lr in link_rows:
         raw_obj = _parse_json_obj(lr["raw_json"])
@@ -1015,8 +1171,8 @@ def export_patch_copy(
         )
     if plan["edits"] and (not plan["source_exists"] or not plan["meta_exists"]):
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
-    if not plan["edits"] and not plan["gfx_ops"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes ou gráficos para exportar.")
+    if not plan["edits"] and not plan["gfx_ops"] and not plan.get("lang_batches"):
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes, idioma ou gráficos para exportar.")
 
     try:
         rendered_gfx = render_gfx_files(conn, plan["gfx_ops"])
@@ -1055,19 +1211,32 @@ def export_patch_copy(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)
 
-    total_ops = len(plan["edits"]) + len(plan["gfx_ops"])
+    lang_exported = 0
+    for lb in plan.get("lang_batches", []):
+        if not lb.get("existe"):
+            continue
+        out_loc = out_dir / "data" / "loc" / lb["nome"]
+        out_loc.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            serialize_lang_batch(lb, out_loc)
+            lang_exported += int(lb["total"])
+        except LangServiceError as exc:
+            raise PatcherError(f"Falha ao exportar idioma {lb['nome']}: {exc.mensagem}", status_code=500) from exc
+
+    total_ops = len(plan["edits"]) + len(plan["gfx_ops"]) + lang_exported
     conn.execute(
         """
         INSERT INTO audit_log (action, entity_type, message, details_json)
         VALUES ('exportacao_patch', 'project', ?, ?)
         """,
         (
-            f"Cópia patcheada exportada ({total_ops} operação(ões), {len(rendered_gfx)} arquivo(s) gráfico(s)).",
+            f"Cópia patcheada exportada ({total_ops} operação(ões), {len(rendered_gfx)} gráfico(s), {lang_exported} texto(s) de idioma).",
             json.dumps(
                 {
                     "arquivo": str(out_db if out_db.is_file() else out_dir),
                     "operacoes": total_ops,
                     "graficos": len(rendered_gfx),
+                    "idiomas": lang_exported,
                     "jogadores_lidos": verified_players,
                 },
                 ensure_ascii=False,
@@ -1082,6 +1251,7 @@ def export_patch_copy(
         "bytes": bytes_written,
         "operacoes": total_ops,
         "graficos_exportados": len(rendered_gfx),
+        "idiomas_exportados": lang_exported,
         "jogadores_verificados": verified_players,
         "sha256": sha256_file(out_db) if out_db.is_file() else "",
     }
@@ -1103,8 +1273,8 @@ def apply_patch_to_game(
         )
     if plan["edits"] and (not plan["source_exists"] or not plan["meta_exists"]):
         raise PatcherError("Arquivos originais fifa_ng_db.db / meta.xml não encontrados neste PC.")
-    if not plan["edits"] and not plan["gfx_ops"]:
-        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes ou gráficos para aplicar.")
+    if not plan["edits"] and not plan["gfx_ops"] and not plan.get("lang_batches"):
+        raise PatcherError("Nenhuma alteração pendente em jogadores, ligas, clubes, idioma ou gráficos para aplicar.")
 
     source_db = Path(plan["source_db_path"])
     source_meta = Path(plan["source_meta_xml"])
@@ -1181,6 +1351,33 @@ def apply_patch_to_game(
         except SafetyError as exc:
             raise PatcherError(str(exc), status_code=500) from exc
 
+    lang_stats = {"lang_updated": 0}
+    lang_applied_count = 0
+    lang_batches = plan.get("lang_batches", [])
+    if lang_batches:
+        with tempfile.TemporaryDirectory() as tmp_lang_dir:
+            staged_pairs: list[tuple[Path, Path]] = []
+            applied_paths: list[str] = []
+            for lb in lang_batches:
+                if not lb.get("existe"):
+                    raise PatcherError(f"Arquivo de idioma não encontrado: {lb['lang_db_path']}")
+                staged_loc = Path(tmp_lang_dir) / lb["nome"]
+                try:
+                    serialize_lang_batch(lb, staged_loc)
+                except LangServiceError as exc:
+                    raise PatcherError(
+                        f"Falha ao serializar idioma {lb['nome']}. O jogo original NÃO foi alterado. ({exc.mensagem})",
+                        status_code=500,
+                    ) from exc
+                staged_pairs.append((staged_loc, Path(lb["lang_db_path"])))
+                applied_paths.append(lb["lang_db_path"])
+                lang_applied_count += int(lb["total"])
+            try:
+                lang_stats = apply_lang_with_backup(staged_pairs, Path(backup["backup_dir"]))
+            except SafetyError as exc:
+                raise PatcherError(str(exc), status_code=500) from exc
+            clear_applied_lang_overrides(conn, applied_paths)
+
     removed_squads: list[str] = []
     if clean_squads:
         docs_dir = detect_documents_fifa_dir()
@@ -1191,14 +1388,14 @@ def apply_patch_to_game(
     mark_gfx_exported(conn, plan["gfx_ops"])
     _clear_project_gfx_cache(project_id, assets_root=assets_root)
 
-    total_ops = len(plan["edits"]) + len(plan["gfx_ops"])
+    total_ops = len(plan["edits"]) + len(plan["gfx_ops"]) + lang_applied_count
     conn.execute(
         """
         INSERT INTO audit_log (action, entity_type, message, details_json)
         VALUES ('aplicacao_patch', 'project', ?, ?)
         """,
         (
-            f"Patch aplicado no jogo ({total_ops} operação(ões), {gfx_stats['files_written']} gráfico(s), backup {backup['backup_id']}).",
+            f"Patch aplicado no jogo ({total_ops} operação(ões), {gfx_stats['files_written']} gráfico(s), {lang_applied_count} texto(s) de idioma, backup {backup['backup_id']}).",
             json.dumps(
                 {
                     "backup_id": backup["backup_id"],
@@ -1207,6 +1404,8 @@ def apply_patch_to_game(
                     "jogadores_verificados": verified_players,
                     "graficos_aplicados": gfx_stats["files_written"],
                     "bh_atualizados": gfx_stats["bh_updated"],
+                    "idiomas_aplicados": lang_applied_count,
+                    "arquivos_idioma": lang_stats["lang_updated"],
                     "squads_removidos": removed_squads,
                     "novo_sha256": new_hash,
                 },
@@ -1225,6 +1424,7 @@ def apply_patch_to_game(
         "jogadores_verificados": verified_players,
         "graficos_aplicados": gfx_stats["files_written"],
         "bh_atualizados": gfx_stats["bh_updated"],
+        "idiomas_aplicados": lang_applied_count,
         "squads_removidos": removed_squads,
         "arquivos_bh": plan["arquivos_bh"],
         "novo_sha256": new_hash,

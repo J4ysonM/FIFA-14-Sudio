@@ -93,7 +93,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
               setMode('single');
               setPreviewList([]);
             }}
-            className={`border px-3 py-0.5 text-[12px] ${
+            className={`border px-3 py-0.5 text-[12px] transition-colors duration-150 ${
               mode === 'single'
                 ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74]'
                 : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
@@ -107,7 +107,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
               setMode('batch');
               setPreviewList([]);
             }}
-            className={`border px-3 py-0.5 text-[12px] ${
+            className={`border px-3 py-0.5 text-[12px] transition-colors duration-150 ${
               mode === 'batch'
                 ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74]'
                 : 'border-[#adadad] bg-[#e1e1e1] text-[#222] hover:bg-[#e5f1fb]'
@@ -121,6 +121,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
       <div className="space-y-4 bg-white p-4">
         <fieldset className="border border-[#b9c2cc] px-3.5 pb-3.5 pt-2">
           <legend className="px-1 text-[12px] font-semibold text-[#003c74]">Parâmetros</legend>
+          <div key={mode} className="subtab-fade">
           {mode === 'single' ? (
             <div className="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <label className="block text-[11px] text-[#333]">
@@ -233,6 +234,7 @@ export function GeneratorView({ projectId, onNotify, onCommitted }: GeneratorVie
               </label>
             </div>
           )}
+          </div>
 
           <div className="mt-3 flex justify-end">
             <button

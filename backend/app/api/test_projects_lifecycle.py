@@ -36,6 +36,7 @@ def _ensure_fastapi_test_stubs() -> type[Exception]:
         fastapi_mod.APIRouter = _APIRouter  # type: ignore[attr-defined]
         fastapi_mod.Depends = lambda fn=None: fn  # type: ignore[attr-defined]
         fastapi_mod.File = lambda *a, **k: None  # type: ignore[attr-defined]
+        fastapi_mod.Form = lambda default=None, **k: default  # type: ignore[attr-defined]
         fastapi_mod.HTTPException = _HTTPException  # type: ignore[attr-defined]
         fastapi_mod.Query = lambda default=None, **k: default  # type: ignore[attr-defined]
         fastapi_mod.UploadFile = object  # type: ignore[attr-defined]

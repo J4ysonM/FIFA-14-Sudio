@@ -5,12 +5,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CalendarRange,
   Check,
   ChevronRight,
+  ClipboardList,
   Copy,
   FileSpreadsheet,
   FolderOpen,
   FolderX,
+  Globe,
   HardDriveUpload,
   History,
   LogOut,
@@ -27,14 +30,17 @@ import {
   Users,
 } from 'lucide-react';
 import { ClubsView } from './components/ClubsView';
+import { CompdataView } from './components/CompdataView';
 import { CsvImportView } from './components/CsvImportView';
 import { GeneratorView } from './components/GeneratorView';
 import { HistoryView } from './components/HistoryView';
+import { LanguageView } from './components/LanguageView';
 import { LeaguesView } from './components/LeaguesView';
 import { PatchView } from './components/PatchView';
 import { PlayersView } from './components/PlayersView';
 import { ProjectsView } from './components/ProjectsView';
 import { ValidationView } from './components/ValidationView';
+import { WorldView } from './components/WorldView';
 import {
   api,
   ApiError,
@@ -43,7 +49,7 @@ import {
   type UndoEntry,
 } from './services/api';
 
-type Tab = 'players' | 'leagues' | 'clubs' | 'generator' | 'csv' | 'validation' | 'patch' | 'history' | 'projects';
+type Tab = 'players' | 'leagues' | 'clubs' | 'world' | 'compdata' | 'lang' | 'generator' | 'csv' | 'validation' | 'patch' | 'history' | 'projects';
 type MenuId = 'arquivo' | 'ferramentas' | 'patch' | 'projeto' | 'ajuda' | null;
 
 interface RecentItem {
@@ -78,6 +84,9 @@ const TOOLBAR_ITEMS: Array<{
   { id: 'players', label: 'Jogadores', title: 'Grade editável de jogadores (Ctrl+2)', icon: Users, requiresProject: true },
   { id: 'leagues', label: 'Ligas', title: 'Editar, adicionar e remover ligas (Ctrl+3)', icon: Trophy, requiresProject: true },
   { id: 'clubs', label: 'Clubes', title: 'Clubes, logos e uniformes / kits (Ctrl+4)', icon: Shield, requiresProject: true },
+  { id: 'world', label: 'Táticas', title: 'Formações/táticas, estádios e treinadores', icon: ClipboardList, requiresProject: true },
+  { id: 'compdata', label: 'Torneios', title: 'Ajuste de compdata (calendário, promoções e torneios)', icon: CalendarRange, requiresProject: true },
+  { id: 'lang', label: 'Idioma', title: 'Nomes nos arquivos de idioma do jogo (por_br.db / eng_us.db)', icon: Globe, requiresProject: true },
   { id: 'generator', label: 'Gerar', title: 'Geração procedural de jogadores (Ctrl+5)', icon: UserPlus, requiresProject: true },
   { id: 'csv', label: 'CSV', title: 'Importação em massa via CSV (Ctrl+6)', icon: FileSpreadsheet, requiresProject: true },
   { id: 'validation', label: 'Validar', title: 'Validar integridade do banco (F5)', icon: ShieldCheck, requiresProject: true },
@@ -686,7 +695,7 @@ export default function App() {
       {openMenu === id && (
         <div
           role="menu"
-          className="absolute left-0 top-full z-50 min-w-[210px] border border-[#b8bec6] bg-[#f8f9fa] py-1 shadow-md"
+          className="menu-fade absolute left-0 top-full z-50 min-w-[210px] border border-[#b8bec6] bg-[#f8f9fa] py-1 shadow-md"
         >
           {children}
         </div>
@@ -827,7 +836,7 @@ export default function App() {
               {showRecentsSubmenu && (
                 <div
                   role="menu"
-                  className="absolute left-full top-0 z-50 min-w-[240px] max-w-[320px] border border-[#b8bec6] bg-[#f8f9fa] py-1 shadow-md"
+                  className="menu-fade absolute left-full top-0 z-50 min-w-[240px] max-w-[320px] border border-[#b8bec6] bg-[#f8f9fa] py-1 shadow-md"
                 >
                   {(() => {
                     const validRecents = recents.filter((r) => projects.some((p) => p.id === r.id));
@@ -1197,16 +1206,16 @@ export default function App() {
                   disabled={disabled}
                   title={title}
                   onClick={() => setTab(id)}
-                  className={`flex min-w-[68px] flex-col items-center justify-center gap-1 rounded-[2px] border px-2.5 py-1.5 text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex min-w-[68px] flex-col items-center justify-center gap-1 rounded-[2px] border px-2.5 py-1.5 text-[11px] transition-all duration-150 ease-out whitespace-nowrap shrink-0 ${
                     active
-                      ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74]'
+                      ? 'border-[#0078d7] bg-[#dcebfa] font-semibold text-[#003c74] shadow-[inset_0_-2px_0_#0078d7]'
                       : disabled
                         ? 'cursor-not-allowed border-transparent text-[#98a0aa]'
                         : 'border-transparent text-[#24292f] hover:border-[#b4cce2] hover:bg-[#e8f2fc]'
                   }`}
                 >
                   <Icon
-                    className={`h-6 w-6 stroke-[1.6] ${
+                    className={`h-6 w-6 stroke-[1.6] transition-colors duration-150 ${
                       disabled
                         ? 'text-[#aeb5be]'
                         : active
@@ -1305,12 +1314,16 @@ export default function App() {
 
       {/* Área principal de trabalho */}
       <main
-        className={`flex min-h-0 flex-1 flex-col overflow-auto ${
+        className={`flex min-h-0 flex-1 flex-col overflow-auto transition-[background-color,padding] duration-200 ease-out ${
           activeProjectId && (tab === 'players' || tab === 'leagues' || tab === 'clubs' || tab === 'history')
             ? 'bg-[#f0f2f5] p-2'
             : 'bg-[#8ec5f0]/55 p-4'
         }`}
       >
+        <div
+          key={`${activeProjectId ? tab : 'projects'}-${activeProjectId ?? 'none'}`}
+          className="view-fade flex min-h-0 flex-1 flex-col"
+        >
         {tab === 'projects' || !activeProjectId ? (
           <ProjectsView
             projects={projects}
@@ -1414,6 +1427,24 @@ export default function App() {
             onNotify={notify}
             onImported={() => setPlayersRefreshKey((k) => k + 1)}
           />
+        ) : tab === 'world' ? (
+          <WorldView
+            projectId={activeProjectId}
+            onNotify={notify}
+            onChanged={() => setPlayersRefreshKey((k) => k + 1)}
+          />
+        ) : tab === 'compdata' ? (
+          <CompdataView
+            projectId={activeProjectId}
+            onNotify={notify}
+            onChanged={() => setPlayersRefreshKey((k) => k + 1)}
+          />
+        ) : tab === 'lang' ? (
+          <LanguageView
+            projectId={activeProjectId}
+            onNotify={notify}
+            onChanged={() => setPlayersRefreshKey((k) => k + 1)}
+          />
         ) : tab === 'patch' ? (
           <PatchView
             key={`${activeProjectId}-${playersRefreshKey}`}
@@ -1439,12 +1470,13 @@ export default function App() {
             onNotify={notify}
           />
         )}
+        </div>
       </main>
 
       {/* Barra de status inferior clássica (estilo Creation Master 14) */}
       <footer className="flex h-6 shrink-0 items-center justify-between border-t border-[#adb5bd] bg-[#f0f0f0] px-3 text-[11px] text-[#333] select-none">
         <span
-          className={`truncate ${
+          className={`truncate transition-colors duration-200 ${
             statusMessage.kind === 'error'
               ? 'font-semibold text-[#b91c1c]'
               : statusMessage.kind === 'success'
@@ -1462,12 +1494,12 @@ export default function App() {
       {/* Modal Abrir FIFA 14 / Selecionar lan.db / Selecionar tudo */}
       {openDialog && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Abrir FIFA 14"
         >
-          <div className="w-full max-w-xl border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+          <div className="modal-panel-fade w-full max-w-xl border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
               <span>
                 {openDialog.mode === 'install_picker'
@@ -1814,12 +1846,12 @@ export default function App() {
       {/* Janela Sobre */}
       {showAbout && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Sobre o FIFA 14 Studio"
         >
-          <div className="w-full max-w-sm border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+          <div className="modal-panel-fade w-full max-w-sm border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
               <span>Sobre o FIFA 14 Studio</span>
               <button
@@ -1864,12 +1896,12 @@ export default function App() {
       {/* Modal confirmar exclusão de projeto */}
       {deleteConfirmProject && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          className="modal-backdrop-fade fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Confirmar exclusão do projeto"
         >
-          <div className="w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
+          <div className="modal-panel-fade w-full max-w-md border border-[#7a8694] bg-[#f0f0f0] shadow-lg">
             <div className="flex items-center justify-between border-b border-[#c5cbd3] bg-white px-3 py-2 text-[12px] font-semibold text-[#1a1a1a]">
               <span>Excluir projeto</span>
               <button

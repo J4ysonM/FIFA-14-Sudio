@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Generator
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -24,6 +24,16 @@ from backend.app.services.fifa14_assets import (
     has_player_miniface,
 )
 from backend.app.services.history_service import record_undo
+from backend.app.services.miniface_batch_service import (
+    MAX_BATCH_FILES,
+    MAX_IMAGE_BYTES,
+    MAX_TOTAL_UNCOMPRESSED_BYTES,
+    MAX_ZIP_BYTES,
+    MinifaceBatchError,
+    extract_entries_from_zip,
+    process_miniface_batch,
+    safe_basename,
+)
 from backend.app.services.t3db_bridge import T3DBError, read_table
 from backend.app.services.validator import (
     ATTRIBUTE_COLUMNS,
@@ -1164,6 +1174,83 @@ def update_player(
 
     updated = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
     return _enrich_player_detail(conn, project_id, updated)
+
+
+@router.post("/projects/{project_id}/players/faces/batch-import")
+async def batch_import_player_faces(
+    project_id: str,
+    zip_file: UploadFile | None = File(None),
+    files: list[UploadFile] = File(default=[]),
+    overwrite: bool = Form(True),
+    dry_run: bool = Form(False),
+    match_headassetid: bool = Form(True),
+    conn: sqlite3.Connection = Depends(get_project_db),
+):
+    if not SAFE_PROJECT_ID.match(project_id):
+        raise HTTPException(
+            status_code=422,
+            detail=[{"campo": "project_id", "mensagem": "Projeto inválido."}],
+        )
+
+    batch_files: list[tuple[str, bytes]] = []
+    pre_skipped: list[dict[str, Any]] = []
+    source_label = "pasta"
+
+    try:
+        if zip_file is not None and (zip_file.filename or ""):
+            source_label = f"ZIP: {safe_basename(zip_file.filename or 'pacote.zip')}"
+            raw_zip = await zip_file.read(MAX_ZIP_BYTES + 1)
+            if len(raw_zip) > MAX_ZIP_BYTES:
+                raise MinifaceBatchError("O arquivo ZIP excede o limite de 100 MB.")
+            batch_files, pre_skipped = extract_entries_from_zip(raw_zip)
+        elif files:
+            if len(files) > MAX_BATCH_FILES:
+                raise MinifaceBatchError(
+                    f"Limite máximo excedido: até {MAX_BATCH_FILES} imagens por envio."
+                )
+            total_bytes = 0
+            for uf in files:
+                fname = safe_basename(uf.filename or "")
+                if not fname:
+                    continue
+                data = await uf.read(MAX_IMAGE_BYTES + 1)
+                if len(data) > MAX_IMAGE_BYTES:
+                    pre_skipped.append(
+                        {
+                            "arquivo": fname,
+                            "status": "invalido",
+                            "detalhe": "Imagem excede 5 MB.",
+                        }
+                    )
+                    continue
+                total_bytes += len(data)
+                if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES:
+                    raise MinifaceBatchError(
+                        "O tamanho total enviado excede o limite de segurança de 250 MB."
+                    )
+                batch_files.append((fname, data))
+            source_label = f"{len(files)} arquivo(s)"
+        else:
+            raise MinifaceBatchError(
+                "Selecione um arquivo ZIP ou uma pasta/imagens PNG, JPG ou WEBP."
+            )
+
+        return process_miniface_batch(
+            conn,
+            project_id,
+            batch_files,
+            overwrite=overwrite,
+            dry_run=dry_run,
+            match_headassetid=match_headassetid,
+            pre_skipped=pre_skipped,
+            source_label=source_label,
+            projects_dir=PROJECTS_DIR,
+        )
+    except MinifaceBatchError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": [{"campo": "file", "mensagem": exc.mensagem}]},
+        )
 
 
 @router.post("/projects/{project_id}/players/{playerid}/face")

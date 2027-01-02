@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Images,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   type NationItem,
   type PlayerGridItem,
 } from '../services/api';
+import { MinifaceBatchModal } from './MinifaceBatchModal';
 import { PlayerCm14Editor } from './PlayerCm14Editor';
 import { PlayerDrawer } from './PlayerDrawer';
 
@@ -232,11 +234,21 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
   const [transferJersey, setTransferJersey] = useState('');
   const [transferring, setTransferring] = useState(false);
 
+  const [showMinifaceBatch, setShowMinifaceBatch] = useState(false);
+  const [faceBatchKey, setFaceBatchKey] = useState(0);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
   const skipBlurCommitRef = useRef(false);
 
-  const anyModalOpen = Boolean(drawerPlayer || deleteTarget || showCreateModal || duplicateTarget || transferTarget);
+  const anyModalOpen = Boolean(
+    drawerPlayer ||
+      deleteTarget ||
+      showCreateModal ||
+      duplicateTarget ||
+      transferTarget ||
+      showMinifaceBatch,
+  );
 
   const activeGroup = useMemo(
     () => GROUP_TABS.find((g) => g.id === columnGroup) ?? GROUP_TABS[0],
@@ -791,6 +803,15 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
             <Plus className="h-3 w-3" />
             Novo
           </button>
+          <button
+            type="button"
+            onClick={() => setShowMinifaceBatch(true)}
+            title="Importar minifaces em lote (ZIP ou pasta)"
+            className="inline-flex h-6 items-center gap-1 border border-[#7fa06b] bg-[#f4f8f1] px-2 text-[11px] text-[#111] hover:bg-white"
+          >
+            <Images className="h-3 w-3 text-[#005a9e]" />
+            Minifaces (Lote)
+          </button>
           {selectedPlayerRow && (
             <>
               <button
@@ -841,7 +862,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
             <button
               type="button"
               onClick={() => setViewMode('cm14')}
-              className={`inline-flex h-6 items-center gap-1 px-2 text-[11px] ${
+              className={`inline-flex h-6 items-center gap-1 px-2 text-[11px] transition-colors duration-150 ${
                 viewMode === 'cm14'
                   ? 'bg-[#0078d7] font-semibold text-white'
                   : 'text-[#222] hover:bg-[#e5f1fb]'
@@ -853,7 +874,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
             <button
               type="button"
               onClick={() => setViewMode('grid')}
-              className={`inline-flex h-6 items-center gap-1 border-l border-[#7fa06b] px-2 text-[11px] ${
+              className={`inline-flex h-6 items-center gap-1 border-l border-[#7fa06b] px-2 text-[11px] transition-colors duration-150 ${
                 viewMode === 'grid'
                   ? 'bg-[#0078d7] font-semibold text-white'
                   : 'text-[#222] hover:bg-[#e5f1fb]'
@@ -866,9 +887,11 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
         </div>
       </div>
 
+      <div key={viewMode} className="subtab-fade flex min-h-0 flex-1 flex-col">
       {viewMode === 'cm14' ? (
         selectedId !== null ? (
           <PlayerCm14Editor
+            key={`${selectedId}-${faceBatchKey}`}
             projectId={projectId}
             playerId={selectedId}
             nations={nations}
@@ -1174,6 +1197,7 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
       </div>
         </>
       )}
+      </div>
 
       {drawerPlayer && (
         <PlayerDrawer
@@ -1608,6 +1632,18 @@ export function PlayersView({ projectId, onNotify, onOpenGenerator }: PlayersVie
             </div>
           </div>
         </div>
+      )}
+
+      {showMinifaceBatch && (
+        <MinifaceBatchModal
+          projectId={projectId}
+          onClose={() => setShowMinifaceBatch(false)}
+          onNotify={onNotify}
+          onImported={() => {
+            setFaceBatchKey((k) => k + 1);
+            loadPlayers();
+          }}
+        />
       )}
     </div>
   );
