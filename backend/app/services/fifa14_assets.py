@@ -69,21 +69,43 @@ _KNOWN_ASSET_MAGICS = (
 )
 
 
-def _looks_like_ea_compressed_or_asset(head: bytes) -> bool:
+def _is_zlib_header_bytes(b0: int, b1: int) -> bool:
+    return (b0 & 0x0F) == 8 and (b0 >> 4) <= 7 and (((b0 << 8) | b1) % 31) == 0
+
+
+def _looks_like_strong_asset_magic(head: bytes) -> bool:
     if len(head) < 4:
         return False
     if any(head.startswith(m) for m in _KNOWN_ASSET_MAGICS):
         return True
     if len(head) >= 6:
+        if head[0] == 0x78 and _is_zlib_header_bytes(head[0], head[1]):
+            return True
+        for prefix_off in (4, 8, 12, 16):
+            if len(head) >= prefix_off + 4 and any(
+                head[prefix_off:].startswith(m) for m in _KNOWN_ASSET_MAGICS
+            ):
+                return True
+            if (
+                len(head) >= prefix_off + 2
+                and head[prefix_off] == 0x78
+                and _is_zlib_header_bytes(head[prefix_off], head[prefix_off + 1])
+            ):
+                return True
+    return False
+
+
+def _looks_like_ea_compressed_or_asset(head: bytes) -> bool:
+    if len(head) < 4:
+        return False
+    if _looks_like_strong_asset_magic(head):
+        return True
+    if len(head) >= 6:
         if head[1] == 0xFB and (head[0] & 0x1E) == 0x10:
             return True
-        if head[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
-            return True
-        for prefix_off in (4, 8):
+        for prefix_off in (4, 8, 12, 16):
             if len(head) >= prefix_off + 2:
                 if head[prefix_off + 1] == 0xFB and (head[prefix_off] & 0x1E) == 0x10:
-                    return True
-                if head[prefix_off : prefix_off + 2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
                     return True
     return False
 
@@ -97,6 +119,8 @@ class GameAssetIndex:
         self.entries: dict[str, list[AssetLocation]] = {}
         self.by_basename: dict[str, list[str]] = {}
         self.bh_entries: dict[int, list[BhHashEntry]] = {}
+        self.archive_stats: list[dict[str, Any]] = []
+        self.loose_count: int = 0
         self._build()
 
     def _register(self, loc: AssetLocation) -> None:
@@ -115,17 +139,30 @@ class GameAssetIndex:
             candidate = self.game_dir / "data" / sub
             if candidate.is_dir():
                 loose_roots.append((candidate, f"data/{sub}"))
+            direct_cand = self.game_dir / sub
+            if direct_cand.is_dir() and direct_cand.resolve() != candidate.resolve():
+                loose_roots.append((direct_cand, f"data/{sub}"))
 
-        dlc_dir = self.game_dir / "dlc"
-        if dlc_dir.is_dir():
+        for extra_faces in (self.game_dir / "data" / "faces", self.game_dir / "faces"):
+            if extra_faces.is_dir():
+                loose_roots.append((extra_faces, "data/sceneassets/faces"))
+
+        for extra_root_name in ("dlc", "patch"):
+            extra_root = self.game_dir / extra_root_name
+            if not extra_root.is_dir():
+                continue
             try:
-                for dlc_sub in sorted(dlc_dir.iterdir()):
-                    if not dlc_sub.is_dir():
-                        continue
-                    for sub in ("ui", "sceneassets"):
-                        cand = dlc_sub / "data" / sub
-                        if cand.is_dir():
-                            loose_roots.append((cand, f"data/{sub}"))
+                for dirpath, dirnames, _filenames in os.walk(extra_root):
+                    dp = Path(dirpath)
+                    dirnames[:] = sorted(d for d in dirnames if not (dp / d).is_symlink())
+                    if dp.name.lower() == "data" or dp == extra_root:
+                        for sub in ("ui", "sceneassets"):
+                            cand = dp / sub
+                            if cand.is_dir():
+                                loose_roots.append((cand, f"data/{sub}"))
+                        faces_cand = dp / "faces"
+                        if faces_cand.is_dir():
+                            loose_roots.append((faces_cand, "data/sceneassets/faces"))
             except OSError:
                 pass
 
@@ -139,25 +176,32 @@ class GameAssetIndex:
                         full = dp / fn
                         vpath = f"{base_prefix}/{fn}".lower().replace("\\", "/")
                         self._register(AssetLocation(virtual_path=vpath, loose_path=full))
+                        self.loose_count += 1
             except OSError:
                 continue
 
-        # 2. Arquivos .big e .bh (patches/i68 Regenerator atualizam o .bh mesmo quando o .big mantém TOC BIGF)
+        # 2. Arquivos .big / .zdata e .bh (varredura completa em Game/, Game/data/**, Game/dlc/** e Game/patch/**)
         big_files: list[Path] = []
         try:
             candidates: list[Path] = []
             for p in self.game_dir.iterdir():
-                if p.is_file() and p.suffix.lower() == ".big":
+                if p.is_file() and p.suffix.lower() in (".big", ".zdata"):
                     candidates.append(p)
-            data_dir = self.game_dir / "data"
-            if data_dir.is_dir():
-                for p in data_dir.iterdir():
-                    if p.is_file() and p.suffix.lower() == ".big":
-                        candidates.append(p)
-            if dlc_dir.is_dir():
-                for p in dlc_dir.rglob("*"):
-                    if p.is_file() and p.suffix.lower() == ".big":
-                        candidates.append(p)
+            for sub_name in ("data", "dlc", "patch"):
+                sub_dir = self.game_dir / sub_name
+                if not sub_dir.is_dir():
+                    continue
+                for dirpath, dirnames, filenames in os.walk(sub_dir, followlinks=False):
+                    dp = Path(dirpath)
+                    dirnames[:] = sorted(
+                        d
+                        for d in dirnames
+                        if not (dp / d).is_symlink()
+                        and not (sub_name == "data" and dp == sub_dir and d.lower() == "db")
+                    )
+                    for fn in filenames:
+                        if fn.lower().endswith((".big", ".zdata")):
+                            candidates.append(dp / fn)
 
             def _sort_key(p: Path) -> tuple[int, str]:
                 s = str(p).lower()
@@ -168,9 +212,11 @@ class GameAssetIndex:
                     return (1, n)
                 if n == "data3.big":
                     return (2, n)
-                if n.startswith("data"):
+                if "zdata" in n or n.endswith(".zdata"):
                     return (3, n)
-                return (4, n)
+                if n.startswith("data"):
+                    return (4, n)
+                return (5, n)
 
             seen_big: set[Path] = set()
             for bf in sorted(candidates, key=_sort_key):
@@ -182,39 +228,82 @@ class GameAssetIndex:
             big_files = []
 
         for big_path in big_files:
-            # Sempre indexa o .bh correspondente (quando existir), mesmo que o .big tenha cabeçalho BIGF/BIG4
-            bh_path = _find_matching_bh(big_path)
+            # Indexa primeiro o TOC (também descomprime arquivos .zdata/.big compactados se necessário)
+            toc_count = self._index_big_archive(big_path)
+            bh_path = _find_matching_bh(big_path, self.game_dir)
+            bh_info: dict[str, Any] | None = None
             if bh_path is not None:
-                self._index_bh_archive(bh_path, big_path)
-            self._index_big_archive(big_path)
+                bh_info = self._index_bh_archive(bh_path, big_path)
+            try:
+                rel_big = big_path.relative_to(self.game_dir.resolve()).as_posix()
+            except ValueError:
+                rel_big = big_path.name
+            self.archive_stats.append(
+                {
+                    "big": rel_big,
+                    "big_size": big_path.stat().st_size if big_path.is_file() else 0,
+                    "toc_entries": toc_count,
+                    "bh": bh_path.name if bh_path else None,
+                    "bh_info": bh_info,
+                }
+            )
 
-    def _index_big_archive(self, big_path: Path) -> bool:
+    def _index_big_archive(self, big_path: Path) -> int:
         try:
             file_size = big_path.stat().st_size
             if file_size < 16:
-                return False
+                return 0
             with big_path.open("rb") as f:
-                header = f.read(16)
-                magic = header[:4]
-                if magic not in (b"BIGF", b"BIG4"):
-                    return False
-
-                count_be, first_off_be = struct.unpack(">II", header[8:16])
-                count_le, first_off_le = struct.unpack("<II", header[8:16])
-                if 0 < count_be <= 500_000 and 16 <= first_off_be <= min(file_size, 64 * 1024 * 1024):
-                    count = count_be
-                    toc_limit = first_off_be
-                    endian = ">"
-                elif 0 < count_le <= 500_000 and 16 <= first_off_le <= min(file_size, 64 * 1024 * 1024):
-                    count = count_le
-                    toc_limit = first_off_le
-                    endian = "<"
-                else:
-                    return False
-
-                toc_bytes = f.read(max(0, toc_limit - 16))
+                header = f.read(32)
         except OSError:
-            return False
+            return 0
+
+        magic = header[:4]
+        arc_buf: bytes | None = None
+        if magic not in (b"BIGF", b"BIG4"):
+            if file_size <= 96 * 1024 * 1024 and (
+                big_path.suffix.lower() == ".zdata"
+                or _looks_like_ea_compressed_or_asset(header)
+                or any(header[off : off + 4] in (b"BIGF", b"BIG4") for off in (4, 8, 12, 16))
+            ):
+                try:
+                    raw_all = big_path.read_bytes()
+                    dec = maybe_decompress(raw_all)
+                    for off in (0, 4, 8, 12, 16):
+                        if len(dec) >= off + 16 and dec[off : off + 4] in (b"BIGF", b"BIG4"):
+                            arc_buf = dec[off:] if off > 0 else dec
+                            break
+                except OSError:
+                    arc_buf = None
+            if arc_buf is None:
+                return 0
+            with _INDEX_LOCK:
+                _DECOMPRESSED_ARCHIVE_CACHE[big_path] = arc_buf
+            file_size = len(arc_buf)
+            header = arc_buf[:16]
+
+        count_be, first_off_be = struct.unpack(">II", header[8:16])
+        count_le, first_off_le = struct.unpack("<II", header[8:16])
+        if 0 < count_be <= 500_000 and 16 <= first_off_be <= min(file_size, 64 * 1024 * 1024):
+            count = count_be
+            toc_limit = first_off_be
+            endian = ">"
+        elif 0 < count_le <= 500_000 and 16 <= first_off_le <= min(file_size, 64 * 1024 * 1024):
+            count = count_le
+            toc_limit = first_off_le
+            endian = "<"
+        else:
+            return 0
+
+        try:
+            if arc_buf is not None:
+                toc_bytes = arc_buf[16:toc_limit]
+            else:
+                with big_path.open("rb") as f:
+                    f.seek(16)
+                    toc_bytes = f.read(max(0, toc_limit - 16))
+        except OSError:
+            return 0
 
         pos = 0
         toc_len = len(toc_bytes)
@@ -234,8 +323,15 @@ class GameAssetIndex:
             vpath = raw_name.strip().lstrip("/\\").lower().replace("\\", "/")
             if not vpath:
                 continue
-            if not vpath.startswith("data/") and vpath.startswith(("ui/", "sceneassets/")):
-                vpath = f"data/{vpath}"
+            if not vpath.startswith("data/"):
+                if vpath.startswith(("ui/", "sceneassets/")):
+                    vpath = f"data/{vpath}"
+                elif vpath.startswith("faces/"):
+                    vpath = f"data/sceneassets/{vpath}"
+                elif vpath.startswith("2dheads/"):
+                    vpath = f"data/ui/imgassets/heads/{vpath}"
+                elif vpath.startswith(("heads/", "minifaces/", "playerheads/")):
+                    vpath = f"data/ui/imgassets/{vpath}"
             self._register(
                 AssetLocation(
                     virtual_path=vpath,
@@ -245,67 +341,95 @@ class GameAssetIndex:
                 )
             )
             parsed += 1
-        return parsed > 0
+        return parsed
 
-    def _index_bh_archive(self, bh_path: Path, big_path: Path) -> None:
+    def _index_bh_archive(self, bh_path: Path, big_path: Path) -> dict[str, Any] | None:
         try:
             data = bh_path.read_bytes()
-            big_size = big_path.stat().st_size
+            with _INDEX_LOCK:
+                cached_buf = _DECOMPRESSED_ARCHIVE_CACHE.get(big_path)
+            big_size = len(cached_buf) if cached_buf is not None else big_path.stat().st_size
         except OSError:
-            return
+            return None
         if len(data) < 16 or big_size <= 0:
-            return
+            return None
 
-        start = 16
-        count = 0
-        endian = "<"
-        if data[:4] in (b"BIG4", b"BIGF", b"BINF"):
-            count_le = struct.unpack_from("<I", data, 8)[0]
-            count_be = struct.unpack_from(">I", data, 8)[0]
-            exact_le = 0 < count_le <= 400_000 and start + count_le * 12 == len(data)
-            exact_be = 0 < count_be <= 400_000 and start + count_be * 12 == len(data)
-            if exact_le:
-                count, endian = count_le, "<"
-            elif exact_be:
-                count, endian = count_be, ">"
-            elif 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
-                count, endian = count_le, "<"
-            elif 0 < count_be <= 400_000 and start + count_be * 12 <= len(data):
-                count, endian = count_be, ">"
-            else:
-                return
-        else:
-            count_le = struct.unpack_from("<I", data, 0)[0]
-            count_be = struct.unpack_from(">I", data, 0)[0]
-            start = 4
-            if 0 < count_le <= 400_000 and start + count_le * 12 == len(data):
-                count, endian = count_le, "<"
-            elif 0 < count_be <= 400_000 and start + count_be * 12 == len(data):
-                count, endian = count_be, ">"
-            elif 0 < count_le <= 400_000 and start + count_le * 12 <= len(data):
-                count, endian = count_le, "<"
-            else:
-                return
+        parsed = _parse_bh_candidates(data)
+        if not parsed:
+            return None
 
-        layout = _detect_bh_layout(data, start, count, endian, big_path, big_size)
-        if layout is None:
-            return
-        use_endian, off_is_v1, shift_bits = layout
+        best_choice: tuple[tuple[int, int, int, int], int, int, str, int, int, bool] | None = None
+        # Tenta todos os candidatos de cabeçalho válidos contra o arquivo .big real
+        for start, count, endian, stride, exact in parsed:
+            ext = _detect_bh_layout_ext(
+                data,
+                start,
+                count,
+                endian,
+                big_path,
+                big_size,
+                stride=stride,
+            )
+            if ext is None:
+                continue
+            use_endian, off_is_v1, shift_bits, hash_idx, score = ext
+            cand_rank = (score[0] + (5000 if exact else 0), score[1], score[2], 1 if stride == 12 else 0)
+            if best_choice is None or cand_rank > best_choice[0]:
+                best_choice = (cand_rank, start, count, use_endian, stride, shift_bits, off_is_v1)
+                best_hash_idx = hash_idx
 
+        if best_choice is None:
+            return None
+
+        _rank, start, count, use_endian, stride, shift_bits, off_is_v1 = best_choice
+        hash_idx = best_hash_idx
+        fmt = f"{use_endian}{'III' if stride == 12 else 'IIII'}"
+
+        if stride == 16 and hash_idx != 0:
+            sample_n = min(count, 64)
+            step = max(1, count // max(1, sample_n))
+            c2_vals: set[int] = set()
+            c3_vals: set[int] = set()
+            for i in range(0, count, step):
+                off = start + i * stride
+                if off + stride > len(data):
+                    break
+                v = struct.unpack_from(fmt, data, off)
+                if v[2] > 0xFFFF:
+                    c2_vals.add(v[2])
+                if v[3] > 0xFFFF:
+                    c3_vals.add(v[3])
+            hash_idx = 3 if len(c3_vals) > len(c2_vals) else 2
+
+        indexed = 0
         for i in range(count):
-            off = start + i * 12
-            h, v1, v2 = struct.unpack_from(f"{use_endian}III", data, off)
-            raw_off, raw_size = (v1, v2) if off_is_v1 else (v2, v1)
+            off = start + i * stride
+            if off + stride > len(data):
+                break
+            vals = struct.unpack_from(fmt, data, off)
+            h, raw_off, raw_size = _unpack_bh_fields(vals, hash_idx, off_is_v1)
             real_off = raw_off << shift_bits
-            if raw_size <= 0 or real_off + raw_size > big_size:
-                # Fallback pontual caso uma entrada isolada não esteja deslocada
-                if shift_bits and raw_off + raw_size <= big_size:
+            if raw_size <= 0 or real_off < 16 or real_off + raw_size > big_size:
+                if shift_bits and 16 <= raw_off and raw_off + raw_size <= big_size:
                     real_off = raw_off
                 else:
                     continue
             self.bh_entries.setdefault(h, []).append(
                 BhHashEntry(big_path=big_path, offset=real_off, size=raw_size)
             )
+            indexed += 1
+
+        return {
+            "start": start,
+            "count": count,
+            "indexed": indexed,
+            "endian": use_endian,
+            "stride": stride,
+            "shift_bits": shift_bits,
+            "off_is_v1": off_is_v1,
+            "hash_idx": hash_idx,
+            "magic": data[:4].decode("latin1", errors="replace"),
+        }
 
     def lookup_all(self, *candidate_paths: str) -> list[AssetLocation]:
         """Retorna todas as localizações possíveis (soltas, .bh e .big TOC) em ordem de prioridade."""
@@ -381,18 +505,244 @@ class GameAssetIndex:
         return locs[0] if locs else None
 
 
-def _find_matching_bh(big_path: Path) -> Path | None:
-    direct = big_path.with_suffix(".bh")
-    if direct.is_file():
-        return direct
-    target_stem = big_path.stem.lower()
-    try:
-        for p in big_path.parent.iterdir():
-            if p.is_file() and p.suffix.lower() == ".bh" and p.stem.lower() == target_stem:
-                return p
-    except OSError:
-        pass
+def _find_matching_bh(big_path: Path, game_dir: Path | None = None) -> Path | None:
+    for direct in (big_path.with_suffix(".bh"), Path(f"{big_path}.bh")):
+        if direct.is_file():
+            return direct
+    target_stems = {big_path.stem.lower(), big_path.name.lower()}
+    search_dirs = [big_path.parent]
+    if game_dir is not None:
+        for d in (game_dir, game_dir / "data"):
+            if d.is_dir() and d not in search_dirs:
+                search_dirs.append(d)
+    for folder in search_dirs:
+        try:
+            for p in folder.iterdir():
+                if p.is_file() and p.suffix.lower() == ".bh" and p.stem.lower() in target_stems:
+                    return p
+        except OSError:
+            continue
     return None
+
+
+def _parse_bh_candidates(data: bytes) -> list[tuple[int, int, str, int, bool]]:
+    """Lista possíveis interpretações `(start, count, endian, stride, exact_len)` de um `.bh`."""
+    n = len(data)
+    cands: list[tuple[int, int, str, int, bool]] = []
+    seen: set[tuple[int, int, str, int]] = set()
+
+    def _add(start: int, count: int, endian: str, stride: int) -> None:
+        if count <= 0 or count > 450_000 or start + count * stride > n:
+            return
+        key = (start, count, endian, stride)
+        if key not in seen:
+            seen.add(key)
+            cands.append((start, count, endian, stride, start + count * stride == n))
+
+    has_magic = n >= 16 and data[:4] in (b"BIG4", b"BIGF", b"BINF", b"BIGH")
+    if has_magic:
+        for start in (16, 12, 8):
+            for count_off in (8, 4, 12):
+                if count_off + 4 > start:
+                    continue
+                for endian in ("<", ">"):
+                    cnt = struct.unpack_from(f"{endian}I", data, count_off)[0]
+                    for stride in (12, 16):
+                        _add(start, cnt, endian, stride)
+        for stride in (12, 16):
+            rem = n - 16
+            if rem > 0 and rem % stride == 0:
+                _add(16, rem // stride, "<", stride)
+                _add(16, rem // stride, ">", stride)
+    else:
+        for start, count_offs in ((4, (0,)), (8, (0, 4)), (16, (8, 4, 0))):
+            if n < start + 12:
+                continue
+            for count_off in count_offs:
+                for endian in ("<", ">"):
+                    cnt = struct.unpack_from(f"{endian}I", data, count_off)[0]
+                    for stride in (12, 16):
+                        _add(start, cnt, endian, stride)
+
+    # Prioriza exact matches primeiro
+    cands.sort(key=lambda c: (0 if c[4] else 1, 0 if c[3] == 12 else 1, c[0]))
+    return cands
+
+
+def _unpack_bh_fields(vals: tuple[int, ...], hash_idx: int, off_is_v1: bool) -> tuple[int, int, int]:
+    if len(vals) == 3:
+        if hash_idx == 0:
+            h, v1, v2 = vals
+        else:
+            v1, v2, h = vals
+    else:
+        if hash_idx == 0:
+            h, v1, v2, _extra = vals
+        elif hash_idx == 2:
+            v1, v2, h, _extra = vals
+        else:
+            v1, v2, _extra, h = vals
+    return (h, v1, v2) if off_is_v1 else (h, v2, v1)
+
+
+def _score_entry_magic(head: bytes) -> tuple[int, bool]:
+    """Retorna `(peso_magic, is_strong)` para distinguir magic real de colisão aleatória."""
+    if len(head) < 4:
+        return (0, False)
+    if any(head.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n", b"ChunkZip", b"chunkzip", b"ChunkRef", b"chunkref", b"CHNK", b"BIGF", b"BIG4")):
+        return (10, True)
+    if head[0] == 0x78 and _is_zlib_header_bytes(head[0], head[1]):
+        try:
+            dec = zlib.decompressobj().decompress(head)
+            if dec or head[1] in (0x01, 0x5E, 0x9C, 0xDA):
+                return (8, True)
+        except zlib.error:
+            pass
+    for prefix_off in (4, 8, 12, 16):
+        if len(head) >= prefix_off + 4 and any(
+            head[prefix_off:].startswith(m)
+            for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n", b"ChunkZip", b"chunkzip", b"CHNK")
+        ):
+            return (8, True)
+        if (
+            len(head) >= prefix_off + 2
+            and head[prefix_off] == 0x78
+            and _is_zlib_header_bytes(head[prefix_off], head[prefix_off + 1])
+        ):
+            return (6, True)
+        if len(head) >= prefix_off + 6 and head[prefix_off + 1] == 0xFB and (head[prefix_off] & 0x1E) == 0x10:
+            sb = 4 if (head[prefix_off] & 0x80) else 3
+            if prefix_off + 2 + sb <= len(head):
+                usize = int.from_bytes(head[prefix_off + 2 : prefix_off + 2 + sb], "big")
+                if 16 <= usize <= 32 * 1024 * 1024:
+                    return (4, False)
+    if len(head) >= 6 and head[1] == 0xFB and (head[0] & 0x1E) == 0x10:
+        sb = 4 if (head[0] & 0x80) else 3
+        if 2 + sb <= len(head):
+            usize = int.from_bytes(head[2 : 2 + sb], "big")
+            if 16 <= usize <= 32 * 1024 * 1024:
+                return (4, False)
+    return (0, False)
+
+
+def _detect_bh_layout_ext(
+    data: bytes,
+    start: int,
+    count: int,
+    endian: str,
+    big_path: Path,
+    big_size: int,
+    *,
+    stride: int = 12,
+) -> tuple[str, bool, int, int, tuple[int, int, int]] | None:
+    """Detecta endianness, ordem (hash/offset/size) e shift << 4 retornando também o score."""
+    if count <= 0 or start + stride > len(data):
+        return None
+    max_rows = min(count, (len(data) - start) // stride)
+    if max_rows <= 0:
+        return None
+    sample_n = min(max_rows, 400)
+    step = max(1, max_rows // sample_n)
+    endians = (endian, ">" if endian == "<" else "<")
+    rec_code = "III" if stride == 12 else "IIII"
+
+    header_shift_hint: int | None = None
+    if start >= 16 and data[:4] in (b"BINF", b"BIG4", b"BIGF"):
+        val12 = struct.unpack_from(f"{endian}I", data, 12)[0]
+        if val12 in (0, 4):
+            header_shift_hint = val12
+
+    best_score: tuple[int, int, int] = (-1, -1, -1)
+    best_cfg: tuple[str, bool, int, int] | None = None
+
+    with _INDEX_LOCK:
+        cached_big_buf = _DECOMPRESSED_ARCHIVE_CACHE.get(big_path)
+    f = None
+    if cached_big_buf is None:
+        try:
+            f = big_path.open("rb")
+        except OSError:
+            f = None
+
+    try:
+        # Primeiro testa layout padrão (hash_idx=0); só testa hash_idx=2 (offset, size, hash) se nenhum forte aparecer
+        for hash_idx in (0, 2):
+            if hash_idx == 2 and best_score[0] >= 20_000:
+                break
+            for cand_endian in endians:
+                rows = [
+                    struct.unpack_from(f"{cand_endian}{rec_code}", data, start + i * stride)
+                    for i in range(0, max_rows, step)
+                ]
+                for off_is_v1 in (True, False):
+                    for shift_bits in (0, 4):
+                        valid_count = 0
+                        plausible_sizes = 0
+                        max_off = 0
+                        magic_weight = 0
+                        strong_hits = 0
+                        magic_checks = 0
+
+                        for vals in rows:
+                            _h, raw_off, raw_size = _unpack_bh_fields(vals, hash_idx, off_is_v1)
+                            real_off = raw_off << shift_bits
+                            if raw_size <= 0 or real_off < 16 or real_off + raw_size > big_size:
+                                continue
+                            valid_count += 1
+                            if 16 <= raw_size <= 32 * 1024 * 1024:
+                                plausible_sizes += 1
+                            if real_off > max_off:
+                                max_off = real_off
+                            if (f is not None or cached_big_buf is not None) and magic_checks < 96 and raw_size >= 16:
+                                magic_checks += 1
+                                try:
+                                    if cached_big_buf is not None:
+                                        head = cached_big_buf[real_off : real_off + 32]
+                                    else:
+                                        assert f is not None
+                                        f.seek(real_off)
+                                        head = f.read(32)
+                                    w, strong = _score_entry_magic(head)
+                                    if w > 0:
+                                        magic_weight += w
+                                        if strong:
+                                            strong_hits += 1
+                                except OSError:
+                                    pass
+
+                        if valid_count == 0:
+                            continue
+
+                        reach_bonus = 1 if (shift_bits == 4 and max_off > big_size // 8) else 0
+                        hint_bonus = 200 if (header_shift_hint is not None and shift_bits == header_shift_hint) else 0
+                        prefer_raw = 1 if shift_bits == 0 else 0
+                        hash_first_bonus = 50 if hash_idx == 0 else 0
+                        endian_bonus = 15 if cand_endian == endian else 0
+                        primary = (
+                            strong_hits * 10000
+                            + magic_weight * 500
+                            + valid_count * 10
+                            + plausible_sizes
+                            + hint_bonus
+                            + hash_first_bonus
+                            + endian_bonus
+                        )
+                        score = (
+                            primary,
+                            valid_count,
+                            prefer_raw if (strong_hits > 0 or magic_weight > 0) else reach_bonus,
+                        )
+
+                        if score > best_score:
+                            best_score = score
+                            best_cfg = (cand_endian, off_is_v1, shift_bits, hash_idx)
+    finally:
+        if f is not None:
+            f.close()
+
+    if best_cfg is None:
+        return None
+    return (*best_cfg, best_score)
 
 
 def _detect_bh_layout(
@@ -404,81 +754,16 @@ def _detect_bh_layout(
     big_size: int,
 ) -> tuple[str, bool, int] | None:
     """Detecta automaticamente ordem dos campos (offset vs size), shift << 4 e endianness do .bh."""
-    if count <= 0:
+    res = _detect_bh_layout_ext(data, start, count, endian, big_path, big_size, stride=12)
+    if res is None:
         return None
-    sample_n = min(count, 400)
-    step = max(1, count // sample_n)
-    endians = (endian, ">" if endian == "<" else "<")
-
-    best_score: tuple[int, int, int] = (-1, -1, -1)
-    best_cfg: tuple[str, bool, int] | None = None
-
-    try:
-        f = big_path.open("rb")
-    except OSError:
-        f = None
-
-    try:
-        for cand_endian in endians:
-            rows = [
-                struct.unpack_from(f"{cand_endian}III", data, start + i * 12)
-                for i in range(0, count, step)
-            ]
-            for off_is_v1 in (True, False):
-                for shift_bits in (0, 4):
-                    valid_count = 0
-                    plausible_sizes = 0
-                    max_off = 0
-                    magic_hits = 0
-                    magic_checks = 0
-
-                    for _h, v1, v2 in rows:
-                        raw_off, raw_size = (v1, v2) if off_is_v1 else (v2, v1)
-                        real_off = raw_off << shift_bits
-                        if raw_size <= 0 or real_off + raw_size > big_size:
-                            continue
-                        valid_count += 1
-                        if 8 <= raw_size <= 32 * 1024 * 1024:
-                            plausible_sizes += 1
-                        if real_off > max_off:
-                            max_off = real_off
-                        if f is not None and magic_checks < 16 and raw_size >= 16:
-                            magic_checks += 1
-                            try:
-                                f.seek(real_off)
-                                head = f.read(16)
-                                if _looks_like_ea_compressed_or_asset(head):
-                                    magic_hits += 1
-                            except OSError:
-                                pass
-
-                    if valid_count == 0:
-                        continue
-
-                    # Penaliza fortemente layout com shift=0 se max_off é minúsculo frente a big_size e shift=4 alcança mais
-                    reach_bonus = 1 if (shift_bits == 4 and max_off > big_size // 8) else 0
-                    prefer_raw = 1 if shift_bits == 0 else 0
-                    score = (
-                        magic_hits * 1000 + valid_count * 10 + plausible_sizes,
-                        valid_count,
-                        prefer_raw if magic_hits > 0 else reach_bonus,
-                    )
-                    if cand_endian == endian:
-                        score = (score[0] + 5, score[1], score[2])
-
-                    if score > best_score:
-                        best_score = score
-                        best_cfg = (cand_endian, off_is_v1, shift_bits)
-    finally:
-        if f is not None:
-            f.close()
-
-    return best_cfg
+    return res[0], res[1], res[2]
 
 
-_INDEX_LOCK = threading.Lock()
+_INDEX_LOCK = threading.RLock()
 _INDEX_CACHE: dict[str, GameAssetIndex] = {}
 _MISS_CACHE: set[tuple[str, str]] = set()
+_DECOMPRESSED_ARCHIVE_CACHE: dict[Path, bytes] = {}
 
 
 def _ea_hash(path: str, seed: int = 0, use_xor: bool = False) -> int:
@@ -492,15 +777,64 @@ def _ea_hash(path: str, seed: int = 0, use_xor: bool = False) -> int:
     return h
 
 
+def _sdbm_hash(path: str, seed: int = 0) -> int:
+    h = seed & 0xFFFFFFFF
+    for ch in path:
+        h = (ord(ch) + (h * 65599)) & 0xFFFFFFFF
+    return h
+
+
+def _fnv1a_hash(path: str) -> int:
+    h = 0x811C9DC5
+    for ch in path:
+        h = ((h ^ ord(ch)) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def _ea_mixed_case_variant(norm_path: str) -> str:
+    replacements = (
+        ("imgassets/", "imgAssets/"),
+        ("/2dheads/", "/2dHeads/"),
+        ("sceneassets/", "sceneAssets/"),
+        ("/leaguelogos/", "/LeagueLogos/"),
+        ("/leaguebanners/", "/LeagueBanners/"),
+        ("/matchbanner/", "/MatchBanner/"),
+        ("/compobj/", "/CompObj/"),
+        ("/playerheads/", "/PlayerHeads/"),
+        ("/minifaces/", "/MiniFaces/"),
+    )
+    out = norm_path
+    for src, dst in replacements:
+        out = out.replace(src, dst)
+    return out
+
+
 def _candidate_ea_hashes(norm_path: str) -> tuple[int, ...]:
-    variants = [norm_path]
+    base_variants = [norm_path]
     if norm_path.startswith("data/"):
-        variants.append(norm_path[5:])
+        base_variants.append(norm_path[5:])
+
+    variants: list[str] = []
+    for base in base_variants:
+        variants.append(base)
+        variants.append(base.replace("/", "\\"))
+        mixed = _ea_mixed_case_variant(base)
+        if mixed != base:
+            variants.append(mixed)
+            variants.append(mixed.replace("/", "\\"))
+        if "/faces/" in base or "/heads/" in base:
+            cap = mixed.replace("/faces/", "/Faces/").replace("/heads/", "/Heads/")
+            if cap != mixed:
+                variants.append(cap)
+                variants.append(cap.replace("/", "\\"))
+
     hashes: list[int] = []
-    for vp in variants:
+    for vp in dict.fromkeys(variants):
         for seed in (5381, 0):
             hashes.append(_ea_hash(vp, seed, False))
             hashes.append(_ea_hash(vp, seed, True))
+        hashes.append(_sdbm_hash(vp, 0))
+        hashes.append(_fnv1a_hash(vp))
     return tuple(dict.fromkeys(hashes))
 
 
@@ -528,12 +862,52 @@ def find_game_dir(conn: sqlite3.Connection) -> Path | None:
                 break
             cand = cand.parent
 
+    def _has_direct_big_or_bh(folder: Path) -> bool:
+        try:
+            return any(
+                p.is_file() and p.suffix.lower() in (".big", ".bh", ".zdata")
+                for p in folder.iterdir()
+            )
+        except OSError:
+            return False
+
+    def _looks_like_game_root(d: Path) -> bool:
+        if not d.is_dir() or d.parent == d:
+            return False
+        if _has_direct_big_or_bh(d):
+            return True
+        data_sub = d / "data"
+        if data_sub.is_dir():
+            if (
+                (data_sub / "ui").is_dir()
+                or (data_sub / "sceneassets").is_dir()
+                or (data_sub / "faces").is_dir()
+                or (data_sub / "db").is_dir()
+                or (data_sub / "loc").is_dir()
+                or _has_direct_big_or_bh(data_sub)
+            ):
+                return True
+            try:
+                for sub in data_sub.iterdir():
+                    if sub.is_dir() and _has_direct_big_or_bh(sub):
+                        return True
+            except OSError:
+                pass
+        if (d / "dlc").is_dir() or (d / "fifasetup").is_dir() or (d / "fifa14.exe").is_file():
+            return True
+        return False
+
     for cand in roots:
         if not cand.is_dir():
             continue
-        if (cand / "data0.big").is_file() or (cand / "data3.big").is_file() or (cand / "data0.bh").is_file() or (cand / "data3.bh").is_file():
+        # Se `cand` for a subpasta `data/`, prioriza o diretório pai (`Game/`) caso ele seja a raiz real do jogo
+        if cand.name.lower() == "data" and _looks_like_game_root(cand.parent):
+            return cand.parent
+        if _looks_like_game_root(cand):
             return cand
-        if (cand / "data" / "ui").is_dir() or (cand / "data" / "sceneassets").is_dir():
+        if _has_direct_big_or_bh(cand):
+            if cand.name.lower() == "data" and _looks_like_game_root(cand.parent):
+                return cand.parent
             return cand
     return None
 
@@ -555,31 +929,53 @@ def invalidate_game_index_cache() -> None:
     with _INDEX_LOCK:
         _INDEX_CACHE.clear()
         _MISS_CACHE.clear()
+        _DECOMPRESSED_ARCHIVE_CACHE.clear()
+
+
+def invalidate_player_miniface_cache(project_id: str | None, playerid: int) -> None:
+    """Limpa o cache em memória e em disco da miniface de um jogador específico."""
+    cache_key = f"face_{playerid}"
+    with _INDEX_LOCK:
+        for k in [key for key in _MISS_CACHE if key[1] == cache_key]:
+            _MISS_CACHE.discard(k)
+    if project_id and SAFE_PROJECT_ID.match(project_id):
+        cdir = _cache_dir(project_id)
+        for p in cdir.glob(f"{cache_key}*"):
+            if p.is_file() and p.resolve().is_relative_to(cdir):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 # ---------------------------------------------------------------------------
-# Descompressão (RefPack 0x10FB / zlib / ChunkZip)
+# Descompressão (RefPack 0x10FB / zlib / ChunkZip / ChunkRef)
 # ---------------------------------------------------------------------------
 
 
-def decompress_refpack(data: bytes) -> bytes:
-    """Descomprime fluxo EA RefPack (QFS, magic `0x10FB` / `0x90FB`)."""
+def _refpack_uncompressed_size(data: bytes) -> tuple[int, int] | None:
     if len(data) < 6:
-        return data
+        return None
     b0, b1 = data[0], data[1]
     if b1 != 0xFB or (b0 & 0x1E) != 0x10:
-        return data
-
+        return None
     pos = 2
     size_bytes = 4 if (b0 & 0x80) else 3
     if b0 & 0x01:
         pos += size_bytes
     if pos + size_bytes > len(data):
-        return data
-    uncompressed_size = int.from_bytes(data[pos : pos + size_bytes], "big")
-    pos += size_bytes
-    if uncompressed_size <= 0 or uncompressed_size > 128 * 1024 * 1024:
-        return data
+        return None
+    usize = int.from_bytes(data[pos : pos + size_bytes], "big")
+    if usize <= 0 or usize > 128 * 1024 * 1024:
+        return None
+    return usize, pos + size_bytes
+
+
+def _decompress_refpack_with_consumed(data: bytes) -> tuple[bytes, int]:
+    parsed = _refpack_uncompressed_size(data)
+    if parsed is None:
+        return data, 0
+    uncompressed_size, pos = parsed
 
     out = bytearray()
     n = len(data)
@@ -618,6 +1014,7 @@ def decompress_refpack(data: bytes) -> bytes:
             lit_len = c0 & 0x03
             if lit_len:
                 out.extend(data[pos : pos + lit_len])
+                pos += min(lit_len, n - pos)
             break
 
         if lit_len:
@@ -632,7 +1029,13 @@ def decompress_refpack(data: bytes) -> bytes:
                 out.append(out[start])
                 start += 1
 
-    return bytes(out)
+    return bytes(out), pos
+
+
+def decompress_refpack(data: bytes) -> bytes:
+    """Descomprime fluxo EA RefPack (QFS, magic `0x10FB` / `0x90FB`)."""
+    out, consumed = _decompress_refpack_with_consumed(data)
+    return out if consumed > 0 else data
 
 
 def _decompress_zlib_chunks(data: bytes) -> bytes | None:
@@ -640,7 +1043,7 @@ def _decompress_zlib_chunks(data: bytes) -> bytes | None:
     pos = 0
     n = len(data)
     while pos < n - 2:
-        if data[pos : pos + 2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+        if data[pos] == 0x78 and _is_zlib_header_bytes(data[pos], data[pos + 1]):
             try:
                 d = zlib.decompressobj()
                 chunk = d.decompress(data[pos:])
@@ -651,16 +1054,41 @@ def _decompress_zlib_chunks(data: bytes) -> bytes | None:
                     continue
             except zlib.error:
                 pass
-        nxt_9c = data.find(b"\x78\x9c", pos + 1)
-        nxt_da = data.find(b"\x78\xda", pos + 1)
-        cands = [x for x in (nxt_9c, nxt_da) if x >= 0]
-        if not cands:
+        nxt = -1
+        for magic in (b"\x78\x9c", b"\x78\x5e", b"\x78\xda", b"\x78\x01"):
+            found = data.find(magic, pos + 1)
+            if found >= 0 and (nxt < 0 or found < nxt):
+                nxt = found
+        if nxt < 0:
             break
-        pos = min(cands)
+        pos = nxt
     return bytes(out) if out else None
 
 
-def maybe_decompress(data: bytes) -> bytes:
+def _decompress_refpack_chunks(data: bytes, start_pos: int = 8) -> bytes | None:
+    out = bytearray()
+    pos = max(0, start_pos)
+    n = len(data)
+    chunks_found = 0
+    while pos < n - 6:
+        parsed = _refpack_uncompressed_size(data[pos:])
+        if parsed is not None:
+            chunk, consumed = _decompress_refpack_with_consumed(data[pos:])
+            if consumed > 0 and len(chunk) >= 4:
+                out.extend(chunk)
+                chunks_found += 1
+                pos += max(6, consumed)
+                continue
+        nxt = data.find(b"\xfb", pos + 2)
+        if nxt < 0:
+            break
+        pos = nxt - 1
+    if chunks_found == 0 or not out:
+        return None
+    return bytes(out)
+
+
+def _maybe_decompress_once(data: bytes) -> bytes:
     if len(data) < 6:
         return data
     if any(data.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
@@ -668,10 +1096,10 @@ def maybe_decompress(data: bytes) -> bytes:
 
     if data[1] == 0xFB and (data[0] & 0x1E) == 0x10:
         dec = decompress_refpack(data)
-        if dec != data:
+        if dec != data and len(dec) >= 12:
             return dec
 
-    if data[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+    if data[0] == 0x78 and _is_zlib_header_bytes(data[0], data[1]):
         try:
             return zlib.decompress(data)
         except zlib.error:
@@ -682,43 +1110,71 @@ def maybe_decompress(data: bytes) -> bytes:
         z_out = _decompress_zlib_chunks(data)
         if z_out:
             return z_out
-        # Tenta RefPack dentro de wrappers ChunkZip/ChunkRef
-        for idx in range(8, min(len(data) - 6, 512)):
-            if data[idx + 1] == 0xFB and (data[idx] & 0x1E) == 0x10:
-                dec = decompress_refpack(data[idx:])
-                if len(dec) > 16 and any(dec.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
-                    return dec
+        r_out = _decompress_refpack_chunks(data, 8)
+        if r_out:
+            return r_out
 
-    # Cabeçalho EA de tamanho (4 ou 8 bytes) antes de RefPack ou zlib
-    for prefix_off in (4, 8):
+    # Cabeçalho EA de tamanho/metadados (4, 8, 12 ou 16 bytes) antes de RefPack, zlib ou ChunkZip
+    for prefix_off in (4, 8, 12, 16):
         if len(data) <= prefix_off + 6:
             break
         sub = data[prefix_off:]
+        if any(sub.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
+            return sub
         if sub[1] == 0xFB and (sub[0] & 0x1E) == 0x10:
             dec = decompress_refpack(sub)
-            if len(dec) >= 16 and (dec != sub):
+            if len(dec) >= 16 and dec != sub:
                 return dec
-        if sub[:2] in (b"\x78\x9c", b"\x78\xda", b"\x78\x01"):
+        if sub[0] == 0x78 and _is_zlib_header_bytes(sub[0], sub[1]):
             try:
                 return zlib.decompress(sub)
             except zlib.error:
                 pass
+        sub8 = sub[:8].lower()
+        if sub8.startswith((b"chunkzip", b"chunkref")) or sub[:4] == b"CHNK":
+            z_out = _decompress_zlib_chunks(sub)
+            if z_out:
+                return z_out
+            r_out = _decompress_refpack_chunks(sub, 8)
+            if r_out:
+                return r_out
     return data
 
 
-def _read_location_bytes(loc: AssetLocation) -> bytes | None:
+def maybe_decompress(data: bytes) -> bytes:
+    cur = data
+    for _ in range(3):
+        nxt = _maybe_decompress_once(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+        if any(cur.startswith(m) for m in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n")):
+            break
+    return cur
+
+
+def _read_raw_location_bytes(loc: AssetLocation) -> bytes | None:
     try:
         if loc.loose_path is not None:
-            raw = loc.loose_path.read_bytes()
-        elif loc.big_path is not None and loc.size > 0:
+            return loc.loose_path.read_bytes()
+        if loc.big_path is not None and loc.size > 0:
+            with _INDEX_LOCK:
+                cached = _DECOMPRESSED_ARCHIVE_CACHE.get(loc.big_path)
+            if cached is not None:
+                return cached[loc.offset : loc.offset + loc.size]
             with loc.big_path.open("rb") as f:
                 f.seek(loc.offset)
-                raw = f.read(loc.size)
-        else:
-            return None
-        return maybe_decompress(raw)
+                return f.read(loc.size)
+        return None
     except OSError:
         return None
+
+
+def _read_location_bytes(loc: AssetLocation) -> bytes | None:
+    raw = _read_raw_location_bytes(loc)
+    if raw is None:
+        return None
+    return maybe_decompress(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -1140,6 +1596,10 @@ def _expected_tex_bytes(width: int, height: int, fmt: str) -> int:
 
 def _decode_rx3_texture_section(section: bytes, endian: str) -> tuple[int, int, bytes] | None:
     """Decodifica uma seção de textura (`0x7A0B60DA` etc.) dentro de um arquivo RX3."""
+    if not section:
+        return None
+    if section[:2] == b"\x10\xfb" or (len(section) >= 2 and section[0] == 0x78 and _is_zlib_header_bytes(section[0], section[1])):
+        section = maybe_decompress(section)
     if section.startswith(b"DDS "):
         return decode_dds_to_rgba(section)
     if len(section) < 24:
@@ -1158,44 +1618,67 @@ def _decode_rx3_texture_section(section: bytes, endian: str) -> tuple[int, int, 
         9: "BGR888",
         10: "DXT1",
         11: "DXT5",
+        12: "BGRA8888",
+        13: "BGRX8888",
+        14: "A4R4G4B4",
         0x14: "R5G6B5",
         0x15: "BGRA8888",
         0x16: "BGRA8888",
+        0x17: "BGRX8888",
+        0x18: "RGBA8888",
         0x19: "A4R4G4B4",
+        0x1A: "A1R5G5B5",
     }
 
     candidates: list[tuple[int, int, str, int]] = []
 
-    fmt_b = section[4]
-    w_a, h_a, _d_a = struct.unpack_from(f"{endian}HHH", section, 8)
-    if fmt_b in fmt_map and 4 <= w_a <= 4096 and 4 <= h_a <= 4096:
-        for raw_mips in (section[14], section[13], section[15]):
-            m = 1 if raw_mips == 0 else raw_mips
-            if 1 <= m <= 14:
-                candidates.append((w_a, h_a, fmt_map[fmt_b], m))
+    for fmt_pos in (4, 7):
+        fmt_b = section[fmt_pos]
+        w_a, h_a, _d_a = struct.unpack_from(f"{endian}HHH", section, 8)
+        if fmt_b in fmt_map and 4 <= w_a <= 4096 and 4 <= h_a <= 4096:
+            for raw_mips in (section[14], section[13], section[15], section[12]):
+                m = 1 if raw_mips == 0 else raw_mips
+                if 1 <= m <= 14:
+                    candidates.append((w_a, h_a, fmt_map[fmt_b], m))
 
-    fmt_c = section[0]
-    w_b, h_b = struct.unpack_from(f"{endian}HH", section, 4)
-    raw_mips_b = section[10]
-    m_b = 1 if raw_mips_b == 0 else raw_mips_b
-    if fmt_c in fmt_map and 4 <= w_b <= 4096 and 4 <= h_b <= 4096 and 1 <= m_b <= 14:
-        candidates.append((w_b, h_b, fmt_map[fmt_c], m_b))
+    for fmt_pos in (0, 3):
+        fmt_c = section[fmt_pos]
+        w_b, h_b = struct.unpack_from(f"{endian}HH", section, 4)
+        for raw_mips_b in (section[10], section[11]):
+            m_b = 1 if raw_mips_b == 0 else raw_mips_b
+            if fmt_c in fmt_map and 4 <= w_b <= 4096 and 4 <= h_b <= 4096 and 1 <= m_b <= 14:
+                candidates.append((w_b, h_b, fmt_map[fmt_c], m_b))
 
     sec_len = len(section)
-    for width, height, fmt, mips in candidates:
+    for width, height, fmt, mips in dict.fromkeys(candidates):
         mip0_size = _expected_tex_bytes(width, height, fmt)
         if mip0_size <= 0 or mip0_size > sec_len:
             continue
 
         total_mips = 0
+        total_mips_aligned16 = 0
         mw, mh = width, height
         for _ in range(mips):
-            total_mips += _expected_tex_bytes(mw, mh, fmt)
+            sz = _expected_tex_bytes(mw, mh, fmt)
+            total_mips += sz
+            total_mips_aligned16 += (sz + 15) & ~15
             mw = max(1, mw // 2)
             mh = max(1, mh // 2)
 
-        # Verifica tabela de mipmaps padrão em section[16 : 16 + mips*8]
+        # Verifica tabela de mipmaps padrão em section[16 : 16 + mips*8] ou header_len=32
         mip_table_offsets: list[int] = []
+        table_mip_sum = 0
+        if 16 + mips * 8 <= sec_len:
+            try:
+                tbl_sizes = [
+                    struct.unpack_from(f"{endian}II", section, 16 + i * 8)[1]
+                    for i in range(mips)
+                ]
+                if tbl_sizes and tbl_sizes[0] >= mip0_size and sum(tbl_sizes) <= sec_len:
+                    table_mip_sum = sum(tbl_sizes)
+            except struct.error:
+                table_mip_sum = 0
+
         for header_len in (16, 32):
             off_tbl = header_len + mips * 8
             off_tbl_16 = (off_tbl + 15) & ~15
@@ -1206,19 +1689,27 @@ def _decode_rx3_texture_section(section: bytes, endian: str) -> tuple[int, int, 
         offsets_to_try = [
             *mip_table_offsets,
             sec_len - total_mips,
+            sec_len - total_mips_aligned16,
             sec_len - mip0_size,
         ]
+        if table_mip_sum > 0:
+            offsets_to_try.append(sec_len - table_mip_sum)
 
-        max_pad = max(64, mips * 64 + 64)
+        mip_set = set(mip_table_offsets)
+        max_pad = max(512, mips * 128 + 256)
         for off in dict.fromkeys(offsets_to_try):
             if off < 16 or off + mip0_size > sec_len:
                 continue
             rem = sec_len - off
             exact_or_padded = (
                 rem == total_mips
+                or rem == total_mips_aligned16
                 or rem == mip0_size
+                or (table_mip_sum > 0 and abs(rem - table_mip_sum) <= max_pad)
                 or abs(rem - total_mips) <= max_pad
+                or abs(rem - total_mips_aligned16) <= max_pad
                 or (mips == 1 and rem <= mip0_size + max_pad)
+                or (off in mip_set and rem >= total_mips and rem <= total_mips_aligned16 + max_pad)
             )
             if exact_or_padded:
                 pixels = section[off : off + mip0_size]
@@ -1255,17 +1746,15 @@ def decode_rx3_textures(data: bytes) -> list[tuple[int, int, bytes]]:
             break
         sec_type, sec_off, sec_size, _pad = struct.unpack_from(f"{endian}IIII", data, pos)
         pos += 16
-        if sec_off == 0 or sec_size < 16 or sec_off + sec_size > len(data):
+        if sec_off == 0 or sec_size < 16 or sec_off >= len(data):
             continue
-        chunk = data[sec_off : sec_off + sec_size]
-        if sec_type in (0x7A0B60DA, 0x160A3322) or chunk.startswith(b"DDS "):
-            decoded = _decode_rx3_texture_section(chunk, endian)
-            if decoded is not None:
-                textures.append(decoded)
-        else:
-            decoded = _decode_rx3_texture_section(chunk, endian)
-            if decoded is not None:
-                textures.append(decoded)
+        end_off = min(len(data), sec_off + sec_size)
+        if end_off - sec_off < 16:
+            continue
+        chunk = data[sec_off:end_off]
+        decoded = _decode_rx3_texture_section(chunk, endian)
+        if decoded is not None:
+            textures.append(decoded)
     return textures
 
 
@@ -1273,20 +1762,36 @@ def decode_asset_to_pngs(data: bytes) -> list[tuple[int, int, bytes]]:
     """Converte bytes brutos de um asset (`.png`, `.dds`, `.rx3`) para lista de `(w, h, png_bytes)`."""
     if not data:
         return []
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        if len(data) >= 24 and data[12:16] == b"IHDR":
-            w, h = struct.unpack_from(">II", data, 16)
-            return [(w, h, data)]
-        return [(0, 0, data)]
-    if data.startswith(b"DDS "):
-        dec = decode_dds_to_rgba(data)
-        if dec is None:
-            return []
-        w, h, rgba = dec
-        return [(w, h, rgba_to_png(w, h, rgba))]
-    if data[:4] in (b"RX3l", b"RX3b"):
-        textures = decode_rx3_textures(data)
-        return [(w, h, rgba_to_png(w, h, rgba)) for w, h, rgba in textures]
+
+    def _decode_slice(buf: bytes) -> list[tuple[int, int, bytes]]:
+        if buf.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(buf) >= 24 and buf[12:16] == b"IHDR":
+                w, h = struct.unpack_from(">II", buf, 16)
+                return [(w, h, buf)]
+            return [(0, 0, buf)]
+        if buf.startswith(b"DDS "):
+            dec = decode_dds_to_rgba(buf)
+            if dec is None:
+                return []
+            w, h, rgba = dec
+            return [(w, h, rgba_to_png(w, h, rgba))]
+        if buf[:4] in (b"RX3l", b"RX3b"):
+            textures = decode_rx3_textures(buf)
+            return [(w, h, rgba_to_png(w, h, rgba)) for w, h, rgba in textures]
+        return []
+
+    direct = _decode_slice(data)
+    if direct:
+        return direct
+
+    # Fallback: alguns wrappers EA têm cabeçalho de 4..64 bytes antes do DDS/RX3/PNG
+    head = data[:128]
+    for marker in (b"DDS ", b"RX3l", b"RX3b", b"\x89PNG\r\n\x1a\n"):
+        idx = head.find(marker)
+        if idx > 0:
+            res = _decode_slice(data[idx:])
+            if res:
+                return res
     return []
 
 
@@ -1324,32 +1829,49 @@ def _iter_club_crest_locs(index: GameAssetIndex, teamid: int, assetid: int | Non
                 f"data/ui/imgassets/crest/l{tid}.dds",
                 f"data/ui/imgassets/crest/l{tid}.png",
                 f"data/ui/imgassets/crest/l{tid}.rx3",
+                f"data/ui/imgassets/crest/l{tid}_0.dds",
+                f"data/ui/imgassets/crest/l{tid}_0.rx3",
                 f"data/ui/imgassets/crest/256x256/l{tid}.dds",
                 f"data/ui/imgassets/crest/256x256/l{tid}.png",
                 f"data/ui/imgassets/crest/light/l{tid}.dds",
                 f"data/ui/imgassets/crest/light/l{tid}.png",
+                f"data/ui/imgassets/crest/light/l{tid}.rx3",
                 f"data/ui/imgassets/crest/dark/l{tid}.dds",
                 f"data/ui/imgassets/crest/dark/l{tid}.png",
+                f"data/ui/imgassets/crest/dark/l{tid}.rx3",
                 f"data/ui/imgassets/crest/128x128/l{tid}.dds",
+                f"data/ui/imgassets/crest/128x128/l{tid}.png",
+                f"data/ui/imgassets/crest/128x128/l{tid}.rx3",
                 f"data/ui/imgassets/crest50x50/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/l{tid}.png",
+                f"data/ui/imgassets/crest50x50/l{tid}.rx3",
                 f"data/ui/imgassets/crest50x50/light/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/light/l{tid}.png",
                 f"data/ui/imgassets/crest50x50/dark/l{tid}.dds",
+                f"data/ui/imgassets/crest50x50/dark/l{tid}.png",
                 f"data/ui/imgassets/crest/50x50/l{tid}.dds",
+                f"data/ui/imgassets/crest/50x50/l{tid}.png",
                 f"data/ui/imgassets/crest32x32/l{tid}.dds",
+                f"data/ui/imgassets/crest32x32/l{tid}.png",
+                f"data/ui/imgassets/crest32x32/l{tid}.rx3",
                 f"data/ui/imgassets/crest/32x32/l{tid}.dds",
                 f"data/ui/imgassets/crest16x16/l{tid}.dds",
+                f"data/ui/imgassets/crest16x16/l{tid}.png",
                 f"data/ui/imgassets/crest/t{tid}.dds",
+                f"data/ui/imgassets/crest/t{tid}.rx3",
                 f"data/ui/imgassets/crest/m{tid}.dds",
                 f"data/ui/imgassets/crest/s{tid}.dds",
                 f"data/ui/imgassets/crest/{tid}.dds",
                 f"data/ui/imgassets/crest/{tid}.png",
+                f"data/ui/imgassets/crest/{tid}.rx3",
             ]
         )
     locs = index.lookup_all(*candidates)
     for tid in ids:
         for prefix in ("l", "t", ""):
-            for ext in ("dds", "png", "rx3"):
-                locs.extend(index.lookup_basename_all(f"{prefix}{tid}.{ext}", must_contain=("crest",)))
+            for suffix in ("", "_0"):
+                for ext in ("dds", "png", "rx3"):
+                    locs.extend(index.lookup_basename_all(f"{prefix}{tid}{suffix}.{ext}", must_contain=("crest",)))
     return _dedupe_locs(locs)
 
 
@@ -1377,7 +1899,10 @@ def _iter_league_logo_locs(index: GameAssetIndex, leagueid: int, slot: str) -> l
         f"data/ui/imgassets/leagues/256x256/l{leagueid}.dds",
         f"data/ui/imgassets/leaguelogos/l{leagueid}.dds",
         f"data/ui/imgassets/leaguelogos/l{leagueid}.png",
+        f"data/ui/imgassets/leaguelogos/l{leagueid}.rx3",
         f"data/ui/imgassets/compobj/l{leagueid}.dds",
+        f"data/ui/imgassets/compobj/l{leagueid}.png",
+        f"data/ui/imgassets/compobj/l{leagueid}.rx3",
         f"data/ui/imgassets/crest/league/l{leagueid}.dds",
         f"data/ui/imgassets/leagues/light/l{leagueid}.dds",
         f"data/ui/imgassets/leagues/dark/l{leagueid}.dds",
@@ -1399,31 +1924,79 @@ def _iter_miniface_locs(index: GameAssetIndex, playerid: int, headassetid: int =
                 f"data/ui/imgassets/heads/2dheads/p{pid}.dds",
                 f"data/ui/imgassets/heads/2dheads/p{pid}.png",
                 f"data/ui/imgassets/heads/2dheads/p{pid}.rx3",
+                f"data/ui/imgassets/heads/2dheads/p{pid}_0.dds",
+                f"data/ui/imgassets/heads/2dheads/p{pid}_0.png",
+                f"data/ui/imgassets/heads/2dheads/p{pid}_0.rx3",
                 f"data/ui/imgassets/heads/2dheads/{pid}.dds",
                 f"data/ui/imgassets/heads/2dheads/{pid}.png",
+                f"data/ui/imgassets/heads/2dheads/small/p{pid}.dds",
+                f"data/ui/imgassets/heads/2dheads/large/p{pid}.dds",
                 f"data/ui/imgassets/heads/p{pid}.dds",
                 f"data/ui/imgassets/heads/p{pid}.png",
                 f"data/ui/imgassets/heads/p{pid}.rx3",
+                f"data/ui/imgassets/heads/p{pid}_0.dds",
+                f"data/ui/imgassets/heads/p{pid}_0.rx3",
                 f"data/ui/imgassets/heads/2d/p{pid}.dds",
                 f"data/ui/imgassets/heads/128x128/p{pid}.dds",
+                f"data/ui/imgassets/heads/128x128/p{pid}.png",
+                f"data/ui/imgassets/heads/128x128/p{pid}.rx3",
                 f"data/ui/imgassets/heads/256x256/p{pid}.dds",
+                f"data/ui/imgassets/heads/256x256/p{pid}.png",
+                f"data/ui/imgassets/heads/256x256/p{pid}.rx3",
+                f"data/ui/imgassets/heads/50x50/p{pid}.dds",
+                f"data/ui/imgassets/heads/50x50/p{pid}.png",
                 f"data/ui/imgassets/heads/{pid}.dds",
                 f"data/ui/imgassets/players/p{pid}.dds",
+                f"data/ui/imgassets/players/p{pid}.png",
                 f"data/ui/imgassets/players/{pid}.dds",
                 f"data/ui/imgassets/playerheads/p{pid}.dds",
                 f"data/ui/imgassets/minifaces/p{pid}.dds",
+                f"data/ui/imgassets/minifaces/{pid}.dds",
+                # Pasta data/sceneassets/faces/ (arquivos soltos, .big, .bh ou .zdata)
+                f"data/sceneassets/faces/p{pid}.dds",
+                f"data/sceneassets/faces/p{pid}.png",
+                f"data/sceneassets/faces/p{pid}.rx3",
+                f"data/sceneassets/faces/p{pid}_0.dds",
+                f"data/sceneassets/faces/p{pid}_0.png",
+                f"data/sceneassets/faces/p{pid}_0.rx3",
+                f"data/sceneassets/faces/{pid}.dds",
+                f"data/sceneassets/faces/{pid}.png",
+                f"data/sceneassets/faces/{pid}.rx3",
+                f"data/sceneassets/faces/{pid}_0.dds",
+                f"data/sceneassets/faces/{pid}_0.png",
+                f"data/sceneassets/faces/{pid}_0.rx3",
+                f"data/sceneassets/faces/face_{pid}.dds",
+                f"data/sceneassets/faces/face_{pid}.png",
+                f"data/sceneassets/faces/face_{pid}.rx3",
+                f"data/sceneassets/faces/face_{pid}_0.rx3",
+                f"data/sceneassets/faces/face_{pid}_0_textures.rx3",
+                f"data/sceneassets/faces/face_{pid}_0_0_0_0_0_0_0_0_textures.rx3",
+                f"data/sceneassets/faces/head_{pid}_0.rx3",
+                f"data/sceneassets/faces/head_{pid}_0_0_0_0_textures.rx3",
+                f"data/sceneassets/faces/miniface_{pid}.dds",
+                f"data/sceneassets/faces/miniface_{pid}.png",
+                f"data/sceneassets/faces/miniface_{pid}.rx3",
+                f"data/sceneassets/heads/p{pid}.dds",
+                f"data/sceneassets/heads/p{pid}.png",
+                f"data/sceneassets/heads/p{pid}.rx3",
+                f"data/sceneassets/heads/{pid}.dds",
             ]
         )
     locs = index.lookup_all(*candidates)
     for pid in ids:
-        for prefix in ("p", ""):
-            for ext in ("dds", "png", "rx3"):
-                locs.extend(
-                    index.lookup_basename_all(
-                        f"{prefix}{pid}.{ext}",
-                        must_contain=("head", "2dhead", "miniface", "player"),
+        for ext in (".dds", ".png", ".rx3"):
+            locs.extend(index.lookup_prefix_all(f"data/sceneassets/faces/p{pid}", ext))
+            locs.extend(index.lookup_prefix_all(f"data/sceneassets/faces/face_{pid}_", ext))
+            locs.extend(index.lookup_prefix_all(f"data/sceneassets/faces/{pid}_", ext))
+        for prefix in ("p", "", "face_", "miniface_"):
+            for suffix in ("", "_0"):
+                for ext in ("dds", "png", "rx3"):
+                    locs.extend(
+                        index.lookup_basename_all(
+                            f"{prefix}{pid}{suffix}.{ext}",
+                            must_contain=("head", "2dhead", "miniface", "player", "face"),
+                        )
                     )
-                )
     return _dedupe_locs(locs)
 
 
@@ -1660,3 +2233,94 @@ def get_kit_texture_info(
         return {"has_game_kit": False, "frame_count": 0, "frames": []}
     _path, count, frames = res
     return {"has_game_kit": True, "frame_count": count, "frames": frames}
+
+
+def _trace_locs(locs: list[AssetLocation], limit: int = 8) -> dict[str, Any]:
+    attempts: list[dict[str, Any]] = []
+    decoded_ok = False
+    for loc in locs[:limit]:
+        raw: bytes | None = None
+        raw_head_hex = ""
+        decomp_head_hex = ""
+        png_count = 0
+        error: str | None = None
+        try:
+            raw = _read_raw_location_bytes(loc)
+            if raw is not None:
+                raw_head_hex = raw[:16].hex()
+                dec = maybe_decompress(raw)
+                decomp_head_hex = dec[:16].hex()
+                pngs = decode_asset_to_pngs(dec)
+                png_count = len(pngs)
+                if png_count > 0:
+                    decoded_ok = True
+        except OSError as exc:
+            error = str(exc)
+
+        attempts.append(
+            {
+                "virtual_path": loc.virtual_path,
+                "source": (
+                    str(loc.loose_path.name)
+                    if loc.loose_path is not None
+                    else (f"{loc.big_path.name}@{loc.offset}+{loc.size}" if loc.big_path else "unknown")
+                ),
+                "raw_size": len(raw) if raw is not None else 0,
+                "raw_head_hex": raw_head_hex,
+                "decomp_head_hex": decomp_head_hex,
+                "decoded_pngs": png_count,
+                "error": error,
+            }
+        )
+    return {
+        "candidate_count": len(locs),
+        "decoded_ok": decoded_ok,
+        "attempts": attempts,
+    }
+
+
+def diagnose_project_assets(
+    conn: sqlite3.Connection,
+    *,
+    teamid: int | None = 241,
+    playerid: int | None = 158023,
+    leagueid: int | None = None,
+) -> dict[str, Any]:
+    """Executa diagnóstico somente-leitura da indexação `.big`/`.zdata`/`.bh` e resolução de assets."""
+    game_dir = find_game_dir(conn)
+    idx = get_game_index(conn)
+    if idx is None:
+        return {
+            "found": False,
+            "game_dir": str(game_dir) if game_dir else None,
+            "loose_count": 0,
+            "bh_hash_count": 0,
+            "toc_path_count": 0,
+            "archive_stats": [],
+            "probes": {},
+        }
+
+    probes: dict[str, Any] = {}
+    if teamid is not None and teamid > 0:
+        probes[f"club_{teamid}"] = _trace_locs(_iter_club_crest_locs(idx, teamid))
+    if playerid is not None and playerid > 0:
+        headassetid = 0
+        try:
+            prow = conn.execute("SELECT headassetid FROM players WHERE playerid = ?", (playerid,)).fetchone()
+            if prow is not None and prow["headassetid"] is not None:
+                headassetid = int(prow["headassetid"])
+        except sqlite3.Error:
+            headassetid = 0
+        probes[f"player_{playerid}"] = _trace_locs(_iter_miniface_locs(idx, playerid, headassetid))
+    if leagueid is not None and leagueid > 0:
+        probes[f"league_{leagueid}"] = _trace_locs(_iter_league_logo_locs(idx, leagueid, "main"))
+
+    return {
+        "found": True,
+        "game_dir": str(idx.game_dir),
+        "loose_count": idx.loose_count,
+        "bh_hash_count": len(idx.bh_entries),
+        "toc_path_count": len(idx.entries),
+        "archive_stats": idx.archive_stats,
+        "probes": probes,
+    }

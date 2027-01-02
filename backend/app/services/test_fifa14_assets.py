@@ -236,6 +236,164 @@ class Fifa14AssetsTests(unittest.TestCase):
             conn = self._open_conn(game_dir)
             self.assertFalse(fifa14_assets.has_club_crest(conn, 999))
 
+    def test_zlib_0x785e_and_chunkref_multi_chunk_and_padded_single_mip_rx3(self) -> None:
+        dds = _make_dds_dxt1(4, 4)
+        # zlib level=1 gera cabeçalho 0x78 0x01 ou 0x78 0x5E; forçamos 0x78 0x5E via compressobj
+        comp = zlib.compressobj(level=4)
+        z5e = comp.compress(dds) + comp.flush()
+        self.assertEqual(z5e[:2], b"\x78\x5e")
+        # Com prefixo EA de 8 bytes antes do stream 0x78 0x5E
+        wrapped_5e = struct.pack("<II", len(dds), len(z5e)) + z5e
+        self.assertEqual(fifa14_assets.maybe_decompress(wrapped_5e), dds)
+
+        # ChunkZip com stream zlib 0x78 0x5E dividido em 2 chunks
+        half = len(dds) // 2
+        c1 = zlib.compressobj(level=4)
+        zc1 = c1.compress(dds[:half]) + c1.flush()
+        c2 = zlib.compressobj(level=4)
+        zc2 = c2.compress(dds[half:]) + c2.flush()
+        chunkzip = b"ChunkZip" + struct.pack("<II", 2, len(dds)) + zc1 + zc2
+        self.assertEqual(fifa14_assets.maybe_decompress(chunkzip), dds)
+
+        # RX3 com 1 mip e 256 bytes de padding extra
+        rx3_single = _make_rx3_texture(8, 8, mips=1, extra_pad=256)
+        pngs = fifa14_assets.decode_asset_to_pngs(rx3_single)
+        self.assertEqual(len(pngs), 1)
+        self.assertEqual(pngs[0][:2], (8, 8))
+
+    def test_bh_mixed_case_backslash_sdbm_16byte_stride_and_recursive_data_big(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game_dir = root / "Game"
+            data_sub = game_dir / "data" / "sub"
+            db_dir = game_dir / "data" / "db"
+            data_sub.mkdir(parents=True)
+            db_dir.mkdir(parents=True)
+            orig_projects_dir = fifa14_assets.PROJECTS_DIR
+            fifa14_assets.PROJECTS_DIR = root / "projects"
+            try:
+                dds_arg = _make_dds_dxt1(4, 4)
+                dds_messi = _make_dds_a4r4g4b4(2, 2)
+                comp_messi = zlib.compressobj(level=4)
+                z5e_messi = comp_messi.compress(dds_messi) + comp_messi.flush()
+
+                # Constrói big sem TOC BIGF, apenas via .bh de 16 bytes por registro (offset, size, hash) + SDBM + mixed-case backslash
+                payload = bytearray(b"\x00" * 64)
+                off_arg = len(payload)
+                payload.extend(dds_arg)
+                while len(payload) % 16:
+                    payload.append(0)
+                off_messi = len(payload)
+                payload.extend(z5e_messi)
+                while len(payload) % 16:
+                    payload.append(0)
+
+                struct.pack_into("<4sI", payload, 0, b"BIGF", len(payload))
+                struct.pack_into(">II", payload, 8, 0, 64)
+                big_path = data_sub / "extra.big"
+                big_path.write_bytes(bytes(payload))
+
+                h_arg = fifa14_assets._sdbm_hash(r"data\ui\imgAssets\crest\l1369.dds", 0)
+                h_messi = fifa14_assets._fnv1a_hash(r"data\ui\imgAssets\heads\2dHeads\p158023.dds")
+                bh = bytearray(struct.pack("<4sIII", b"BIG4", 0, 2, 0))
+                bh.extend(struct.pack("<IIII", off_arg, len(dds_arg), h_arg, 0))
+                bh.extend(struct.pack("<IIII", off_messi, len(z5e_messi), h_messi, 0))
+                (data_sub / "extra.bh").write_bytes(bytes(bh))
+
+                # Mesmo se fifa_install_path apontar para Game/data e houver um .big em Game/data/, find_game_dir deve escolher Game/
+                (game_dir / "data" / "dummy.big").write_bytes(b"BIGF" + b"\x00" * 28)
+                conn = sqlite3.connect(":memory:")
+                conn.row_factory = sqlite3.Row
+                conn.execute(
+                    "CREATE TABLE project_meta (id INTEGER PRIMARY KEY, fifa_install_path TEXT, source_db_path TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO project_meta (id, fifa_install_path, source_db_path) VALUES (1, ?, ?)",
+                    (str(game_dir / "data"), str(db_dir / "fifa_ng_db.db")),
+                )
+
+                self.assertEqual(fifa14_assets.find_game_dir(conn), game_dir)
+                self.assertTrue(fifa14_assets.has_club_crest(conn, 1369, project_id="proj_ext"))
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 158023, project_id="proj_ext"))
+
+                diag = fifa14_assets.diagnose_project_assets(conn, teamid=1369, playerid=158023)
+                self.assertTrue(diag["found"])
+                self.assertTrue(diag["probes"]["club_1369"]["decoded_ok"])
+                self.assertTrue(diag["probes"]["player_158023"]["decoded_ok"])
+            finally:
+                fifa14_assets.PROJECTS_DIR = orig_projects_dir
+
+    def test_sceneassets_faces_and_zdata_archives_and_cache_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game_dir = root / "Game"
+            faces_dir = game_dir / "data" / "sceneassets" / "faces"
+            faces_dir.mkdir(parents=True)
+            orig_projects_dir = fifa14_assets.PROJECTS_DIR
+            fifa14_assets.PROJECTS_DIR = root / "projects"
+            try:
+                # 1. Minifaces soltas em data/sceneassets/faces/ (.rx3 por prefixo e .dds)
+                (faces_dir / "face_20801_0_0_0_0_0_0_0_0_textures.rx3").write_bytes(
+                    _make_rx3_texture(8, 8, mips=2, extra_pad=32)
+                )
+                (faces_dir / "p99901.dds").write_bytes(_make_dds_dxt1(4, 4))
+
+                # 2. Arquivo .zdata compactado com zlib contendo BIGF TOC com caminho sem prefixo data/
+                dds_messi = _make_dds_a4r4g4b4(2, 2)
+                rx3_neymar = _make_rx3_texture(8, 8, mips=1, extra_pad=16)
+                toc_entries = [
+                    ("sceneassets/faces/p158023.dds", dds_messi),
+                    ("faces/p190871.rx3", rx3_neymar),
+                ]
+                toc_size_est = sum(8 + len(n.encode("latin1")) + 1 for n, _ in toc_entries)
+                first_off = (16 + toc_size_est + 15) & ~15
+                arc = bytearray(b"\x00" * first_off)
+                toc_blob = bytearray()
+                for name, content in toc_entries:
+                    off = len(arc)
+                    arc.extend(content)
+                    while len(arc) % 16:
+                        arc.append(0)
+                    toc_blob.extend(struct.pack(">II", off, len(content)))
+                    toc_blob.extend(name.encode("latin1") + b"\x00")
+                struct.pack_into("<4sI", arc, 0, b"BIGF", len(arc))
+                struct.pack_into(">II", arc, 8, len(toc_entries), first_off)
+                arc[16 : 16 + len(toc_blob)] = toc_blob
+                (game_dir / "data" / "faces_pack.zdata").write_bytes(zlib.compress(bytes(arc)))
+
+                # 3. Arquivo .zdata + .zdata.bh usando hash de data/sceneassets/faces/
+                dds_head_custom = _make_dds_bgra32(4, 4)
+                z_payload = bytearray(b"\x00" * 64)
+                off_custom = len(z_payload)
+                z_payload.extend(dds_head_custom)
+                struct.pack_into("<4sI", z_payload, 0, b"BIGF", len(z_payload))
+                struct.pack_into(">II", z_payload, 8, 0, 64)
+                z_path = game_dir / "zdata_01.zdata"
+                z_path.write_bytes(bytes(z_payload))
+
+                h_custom = fifa14_assets._ea_hash("data/sceneassets/faces/p55555.dds", seed=5381, use_xor=False)
+                bh = bytearray(struct.pack("<4sIII", b"BIG4", 0, 1, 0))
+                bh.extend(struct.pack("<III", h_custom, off_custom, len(dds_head_custom)))
+                (game_dir / "zdata_01.zdata.bh").write_bytes(bytes(bh))
+
+                conn = self._open_conn(game_dir)
+
+                # Verifica todos os casos de miniface
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 20801, project_id="proj_z"))
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 99901, project_id="proj_z"))
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 158023, project_id="proj_z"))
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 190871, project_id="proj_z"))
+
+                # Testa cache de miss seguido de atualização de headassetid + invalidate_player_miniface_cache
+                self.assertFalse(fifa14_assets.has_player_miniface(conn, 77777, headassetid=0, project_id="proj_z"))
+                fifa14_assets.invalidate_player_miniface_cache("proj_z", 77777)
+                self.assertTrue(fifa14_assets.has_player_miniface(conn, 77777, headassetid=55555, project_id="proj_z"))
+                face_png = fifa14_assets.get_player_miniface_png(conn, "proj_z", 77777, headassetid=55555)
+                self.assertIsNotNone(face_png)
+                self.assertTrue(face_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            finally:
+                fifa14_assets.PROJECTS_DIR = orig_projects_dir
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,7 @@ from backend.app.services.clubs_service import (
     upsert_kit,
 )
 from backend.app.services.fifa14_assets import (
+    diagnose_project_assets,
     get_club_crest_png,
     get_kit_texture_png,
     get_league_logo_png,
@@ -560,3 +561,14 @@ def api_delete_club_extra_asset(
     if old:
         _safe_asset_path(project_id, "clubs", str(old)).unlink(missing_ok=True)
     return {"deleted": True}
+
+
+@router.get("/assets/diagnostics")
+def api_diagnose_assets(
+    project_id: str,
+    teamid: int | None = Query(241),
+    playerid: int | None = Query(158023),
+    leagueid: int | None = Query(None),
+    conn: sqlite3.Connection = Depends(get_project_db),
+) -> dict[str, Any]:
+    return diagnose_project_assets(conn, teamid=teamid, playerid=playerid, leagueid=leagueid)

@@ -22,6 +22,7 @@ from backend.app.services.fifa14_assets import (
     get_player_miniface_png,
     has_club_crest,
     has_player_miniface,
+    invalidate_player_miniface_cache,
 )
 from backend.app.services.history_service import record_undo
 from backend.app.services.miniface_batch_service import (
@@ -193,7 +194,8 @@ def _enrich_player_detail(conn: sqlite3.Connection, project_id: str, row: sqlite
     if has_custom_face:
         data["face_url"] = f"/api/projects/{project_id}/players/{data['playerid']}/face?v={face_v}"
     elif has_game_face:
-        data["face_url"] = f"/api/projects/{project_id}/players/{data['playerid']}/face?v=game"
+        head_id = int(data.get("headassetid") or 0)
+        data["face_url"] = f"/api/projects/{project_id}/players/{data['playerid']}/face?v=game-{head_id}"
     else:
         data["face_url"] = None
     return data
@@ -1171,6 +1173,8 @@ def update_player(
         ),
     )
     conn.commit()
+    if "headassetid" in numeric_payload:
+        invalidate_player_miniface_cache(project_id, playerid)
 
     updated = conn.execute("SELECT * FROM players WHERE playerid = ?", (playerid,)).fetchone()
     return _enrich_player_detail(conn, project_id, updated)
